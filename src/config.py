@@ -58,7 +58,14 @@ FUSION_WEIGHT_GRID = (0.0, 0.5, 1.0, 2.0)
 # Poids de fusion par scénario et par source ; une source absente vaut 1.
 # Bloc réécrit automatiquement par fuse.tune_weights : ne pas éditer entre les marqueurs.
 # >>> FUSION_WEIGHTS
-FUSION_WEIGHTS: dict[str, dict[str, float]] = {}
+FUSION_WEIGHTS: dict[str, dict[str, float]] = {
+    "first10_notitle": {"cooc": 0.5, "popularity": 0.0},
+    "first5_notitle": {"cooc": 0.5, "popularity": 0.0},
+    "title_first1": {"cooc": 1.0, "popularity": 0.5},
+    "title_first10": {"cooc": 1.0, "popularity": 0.5},
+    "title_only": {"cooc": 1.0, "popularity": 1.0},
+    "title_random25": {"cooc": 0.5, "popularity": 0.0},
+}
 # <<< FUSION_WEIGHTS
 
 
