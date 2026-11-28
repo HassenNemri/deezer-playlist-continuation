@@ -9,82 +9,107 @@ de artifacts/valid_ids.txt (règle 1). Ordre : fréquence décroissante, puis tr
 (départage déterministe). La même liste sert pour valid et test.
 
 Contrat commun :
-    generate(inputs, k) -> DataFrame[playlist_id, track_id, score]
+    generate(inputs, k) -> DataFrame[playlist_id, track_id, score, rank]
 - inputs : DataFrame[playlist_id (str), title (str), tracks (list[str])].
 - Le track_id renvoyé n'est JAMAIS un morceau déjà fourni dans la playlist.
-- Exactement k lignes par playlist (au plus k en général) ; score = fréquence dans le train.
+- Au plus k lignes par playlist ; score = fréquence dans le corpus de référence.
 - Ids en str.
 """
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
 
 import duckdb
-import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
-from src.config import CANDIDATES_DIR, N_CANDIDATES, POPULAR_TRACKS_PATH, TRAIN_GLOB, VALID_IDS_PATH
+from src.candidates.playlist_knn import ranked_candidates
+from src.data_io import ReferencePlaylists, write_candidate_export
+from src.config import CANDIDATES_DIR, N_CANDIDATES, POPULAR_TRACKS_PATH
 
 MAX_SEEDS = 25  # nombre maximal de morceaux fournis par playlist dans le test
 
 
-def top_tracks(n: int = N_CANDIDATES + MAX_SEEDS, refresh: bool = False) -> pd.DataFrame:
+def top_tracks(n: int = N_CANDIDATES + MAX_SEEDS, refresh: bool = False, *,
+               reference: ReferencePlaylists | None = None) -> pd.DataFrame:
     """Les n morceaux les plus fréquents du train hors validation : DataFrame[track_id, count].
 
-    Mis en cache dans artifacts/popular_tracks.parquet (recalculé si refresh ou si trop court).
+    Le cache identifie les fichiers de référence et l'ensemble des exclusions.
     """
-    if not refresh and POPULAR_TRACKS_PATH.exists():
-        cached = pd.read_parquet(POPULAR_TRACKS_PATH)
-        if len(cached) >= n:
-            return cached.head(n).reset_index(drop=True)
-    con = duckdb.connect()
-    pop = con.execute(f"""
-        SELECT t AS track_id, count(*) AS count
-        FROM (SELECT playlist_id, unnest(tracks) AS t FROM read_parquet('{TRAIN_GLOB.as_posix()}'))
-        WHERE playlist_id NOT IN (
-            SELECT column0 FROM read_csv('{VALID_IDS_PATH.as_posix()}', header = false,
-                                         columns = {{'column0': 'VARCHAR'}}))
-        GROUP BY t
-        ORDER BY count DESC, track_id
-        LIMIT {max(n, 1000)}""").df()
+    reference = reference or ReferencePlaylists()
+    key = reference.signature
+    limit = max(n, 1000)
+    # Lire la signature et les données depuis le même fichier ouvert.
+    if not refresh and POPULAR_TRACKS_PATH.is_file():
+        with pq.ParquetFile(POPULAR_TRACKS_PATH) as cached:
+            metadata = cached.metadata.metadata or {}
+            if metadata.get(b"reference") == key and n <= int(metadata.get(b"limit", b"0")):
+                return cached.read().slice(0, n).to_pandas()
+    with duckdb.connect() as con:
+        reference.register(con)
+        # f(t) = nombre de playlists de référence contenant t, une voix par playlist.
+        pop = con.execute("""
+            SELECT t AS track_id, count(*) AS count
+            FROM (SELECT unnest(list_distinct(tracks)) AS t FROM reference_playlists)
+            WHERE nullif(trim(t), '') IS NOT NULL
+            GROUP BY t
+            ORDER BY count DESC, track_id
+            LIMIT ?
+        """, [limit]).df()
     pop["track_id"] = pop["track_id"].astype(str)
     POPULAR_TRACKS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    pop.to_parquet(POPULAR_TRACKS_PATH, index=False)
+    table = pa.Table.from_pandas(pop, preserve_index=False).replace_schema_metadata(
+        {b"reference": key, b"limit": str(limit).encode()}
+    )
+    with NamedTemporaryFile(dir=POPULAR_TRACKS_PATH.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        pq.write_table(table, temporary)
+        temporary.replace(POPULAR_TRACKS_PATH)
+    finally:
+        temporary.unlink(missing_ok=True)
     return pop.head(n).reset_index(drop=True)
 
 
-def generate(inputs: pd.DataFrame, k: int = N_CANDIDATES) -> pd.DataFrame:
+def generate(inputs: pd.DataFrame, k: int = N_CANDIDATES, *, reference: ReferencePlaylists | None = None) -> pd.DataFrame:
     """Pour chaque playlist : les k morceaux les plus populaires qui ne sont pas fournis."""
-    pop = top_tracks(k + MAX_SEEDS)
-    pids = inputs["playlist_id"].astype(str).to_numpy()
-    # Produit cartésien playlists x (k + 25) morceaux populaires, dans l'ordre de popularité.
-    cand = pd.DataFrame({
-        "playlist_id": np.repeat(pids, len(pop)),
-        "track_id": np.tile(pop["track_id"].to_numpy(), len(pids)),
-        "score": np.tile(pop["count"].to_numpy(dtype=np.float64), len(pids)),
-    })
-    # Retire les morceaux fournis (anti-jointure sur (playlist_id, track_id)).
-    seeds = inputs[["playlist_id", "tracks"]].explode("tracks").dropna()
-    seeds = seeds.rename(columns={"tracks": "track_id"}).astype(str).assign(_seed=True)
-    cand = cand.merge(seeds, on=["playlist_id", "track_id"], how="left")
-    cand = cand[cand["_seed"].isna()].drop(columns="_seed")
-    # Garde les k premiers par playlist (l'ordre de popularité est conservé).
-    return cand.groupby("playlist_id", sort=False).head(k).reset_index(drop=True)
+    if k <= 0 or inputs.empty:
+        return ranked_candidates([])
+    pop = top_tracks(k + max(map(len, inputs["tracks"])), reference=reference)
+    return _generate_from_pool(inputs, k, pop)
+
+
+def _generate_from_pool(inputs, k, pop):
+    ordered = list(pop.itertuples(index=False, name=None))
+    rows = []
+    for pid, tracks in inputs[["playlist_id", "tracks"]].itertuples(index=False, name=None):
+        seen = set(map(str, tracks))
+        start = len(rows)
+        for track, count in ordered:
+            if track not in seen:
+                rows.append((str(pid), track, float(count)))
+                if len(rows) - start == k:
+                    break
+    return ranked_candidates(rows)
 
 
 def main(k: int = N_CANDIDATES) -> None:
     from src.data_io import load_inputs
 
     CANDIDATES_DIR.mkdir(parents=True, exist_ok=True)
-    top_tracks(refresh=True)  # recalcule le cache à partir de valid_ids.txt actuel
+    reference = ReferencePlaylists()
+    pop = top_tracks(k + MAX_SEEDS, refresh=True, reference=reference)
     for split in ("valid", "test"):
         t0 = time.time()
         inputs = load_inputs(split)
-        cand = generate(inputs, k)
+        cand = _generate_from_pool(inputs, k, pop)
         n_per = cand.groupby("playlist_id").size()
         assert n_per.max() <= k and cand["playlist_id"].nunique() == len(inputs)
         path = CANDIDATES_DIR / f"popularity_{split}.parquet"
-        cand.to_parquet(path, index=False)
+        write_candidate_export(cand, path, split, reference)
         print(f"{path.name} : {len(inputs):,} playlists, {len(cand):,} lignes ({time.time() - t0:.1f}s)")
 
 

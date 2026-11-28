@@ -19,30 +19,22 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import csr_matrix
 
-from src.config import CANDIDATES_DIR, K, N_CANDIDATES, SEED, TRAIN_GLOB
-from src.data_io import iter_batches, load_valid_ids
+from src.config import CANDIDATES_DIR, K, N_CANDIDATES
+from src.data_io import ReferencePlaylists, write_candidate_export
 
 
-def _incidence(train_fraction):
-    excluded = load_valid_ids()
-    rng = np.random.default_rng(SEED)
-    paths = sorted(TRAIN_GLOB.parent.glob(TRAIN_GLOB.name))
-    if not paths:
-        raise FileNotFoundError(TRAIN_GLOB)
+def _incidence(reference):
 
     track_indices = {}
     indices = array("i")
     offsets = array("i", [0])
-    for path in paths:
-        for batch in iter_batches(path, ["playlist_id", "tracks"], batch_size=8192):
-            for pid, tracks in batch.itertuples(index=False, name=None):
-                if pid in excluded or (train_fraction < 1 and rng.random() >= train_fraction):
-                    continue
-                unique = dict.fromkeys(tracks)
-                if not unique:
-                    continue
-                indices.extend(track_indices.setdefault(track, len(track_indices)) for track in unique)
-                offsets.append(len(indices))
+    for batch in reference.batches(["tracks"]):
+        for tracks in batch["tracks"]:
+            unique = dict.fromkeys(tracks)
+            if not unique:
+                continue
+            indices.extend(track_indices.setdefault(track, len(track_indices)) for track in unique)
+            offsets.append(len(indices))
 
     indptr = np.asarray(offsets)
     # Le produit de deux poids vaut 1 / longueur de la playlist.
@@ -75,7 +67,8 @@ def _neighbors(matrix, seeds, limit):
 
 
 def generate(
-    inputs: pd.DataFrame, k: int = N_CANDIDATES, *, train_fraction: float = 1.0
+    inputs: pd.DataFrame, k: int = N_CANDIDATES, *, train_fraction: float = 1.0,
+    reference: ReferencePlaylists | None = None
 ) -> pd.DataFrame:
     """Somme les scores des voisins de chaque morceau fourni, hors morceaux fournis."""
     if not 0 < train_fraction <= 1:
@@ -88,7 +81,7 @@ def generate(
     if k <= 0 or not any(tracks for _, tracks in playlists):
         return pd.DataFrame(columns=columns)
 
-    matrix, track_indices = _incidence(train_fraction)
+    matrix, track_indices = _incidence(reference or ReferencePlaylists(train_fraction))
     track_ids = list(track_indices)
     playlists = [
         (pid, {track_indices[t] for t in tracks if t in track_indices})
@@ -119,11 +112,12 @@ def main():
     parser.add_argument("--split", choices=("valid", "test"), default="valid")
     parser.add_argument("--train-fraction", type=float, default=1.0)
     args = parser.parse_args()
-    candidates = generate(load_inputs(args.split), train_fraction=args.train_fraction)
+    reference = ReferencePlaylists(args.train_fraction)
+    candidates = generate(load_inputs(args.split), reference=reference)
     suffix = "" if args.train_fraction == 1 else f"_sample_{args.train_fraction:g}"
     path = CANDIDATES_DIR / f"cooc_{args.split}{suffix}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
-    candidates.to_parquet(path, index=False)
+    write_candidate_export(candidates, path, args.split, reference)
     print(f"{path.name} : {len(candidates):,} candidats")
 
     if args.split == "valid":

@@ -33,11 +33,14 @@ from src.config import ARTIFACTS_DIR, CANDIDATES_DIR, K, RRF_K, SUBMISSIONS_DIR
 # ------------------------------------------------------------------ étapes 1 et 2
 def load_sources(split: str = "valid", sources: list[str] | None = None) -> dict[str, pd.DataFrame]:
     """{source: DataFrame[playlist_id, track_id, score]} pour tous les *_<split>.parquet."""
+    from src.data_io import ReferencePlaylists, read_candidate_export
+
+    reference = ReferencePlaylists()
     out = {}
     for path in sorted(CANDIDATES_DIR.glob(f"*_{split}.parquet")):
         name = path.name[: -len(f"_{split}.parquet")]
         if sources is None or name in sources:
-            df = pd.read_parquet(path, columns=["playlist_id", "track_id", "score"])
+            df = read_candidate_export(path, split, reference)
             out[name] = df.astype({"playlist_id": str, "track_id": str})
     if not out:
         raise FileNotFoundError(f"aucun fichier {CANDIDATES_DIR}/*_{split}.parquet")
