@@ -11,3 +11,4 @@ gensim
 tqdm
 jupyter
 ipykernel
+matplotlib
