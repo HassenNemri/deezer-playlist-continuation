@@ -1,3 +1,6 @@
-id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision
-cooc-sample,2026-11-28,Codex,Co-occurrence sur 10 % du train,0.100893,0.113187,0.091008,,Recall@500 0.233325
-cooc-full,2026-11-28,Codex,Co-occurrence sur le train complet hors validation,0.144497,0.160579,0.131344,,Recall@500 0.312989
+id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision,recall500_valid
+cooc-sample,2026-11-28,Codex,Co-occurrence sur 10 % du train,0.100893,0.113187,0.091008,,"Rejetée : test d'échantillon (règle 2), remplacée par cooc-full",0.233325
+cooc-full,2026-11-28,Codex,Co-occurrence sur le train complet hors validation,0.144497,0.160579,0.131344,,Gardée : source principale ; régénérée le 2026-11-28 19:00 à l'identique (0.144497),0.312989
+popularity,2026-11-28 16:58,Claude,Popularité : 500 morceaux les plus fréquents du train hors validation,0.011025,0.014046,0.009074,,Gardée : seule source pour title_only et repli de complétion,0.048113
+fusion-pop-cooc-w1,2026-11-28 19:05,Claude,"Fusion RRF (k=60) popularity + cooc, tous les poids à 1",0.100280,0.106771,0.094533,,"Rejetée : moins bien que cooc seule (0.144497), la popularité dilue cooc",0.277411
+fusion-pop-cooc-tuned,2026-11-28 19:16,Claude,"Fusion RRF popularity + cooc, poids réglés par scénario (tune_weights)",0.145902,0.162512,0.132372,,Gardée : meilleure version (+0.0014 vs cooc-full) ; soumise : submissions/2026-11-28_1916_pop_cooc.csv,0.306414
