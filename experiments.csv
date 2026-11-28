@@ -1,1 +1,3 @@
 id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision
+cooc-sample,2026-11-28,Codex,Co-occurrence sur 10 % du train,0.100893,0.113187,0.091008,,Recall@500 0.233325
+cooc-full,2026-11-28,Codex,Co-occurrence sur le train complet hors validation,0.144497,0.160579,0.131344,,Recall@500 0.312989
