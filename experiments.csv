@@ -4,3 +4,4 @@ cooc-full,2026-11-28,Codex,Co-occurrence sur le train complet hors validation,0.
 popularity,2026-11-28 16:58,Claude,Popularité : 500 morceaux les plus fréquents du train hors validation,0.011025,0.014046,0.009074,,Gardée : seule source pour title_only et repli de complétion,0.048113
 fusion-pop-cooc-w1,2026-11-28 19:05,Claude,"Fusion RRF (k=60) popularity + cooc, tous les poids à 1",0.100280,0.106771,0.094533,,"Rejetée : moins bien que cooc seule (0.144497), la popularité dilue cooc",0.277411
 fusion-pop-cooc-tuned,2026-11-28 19:16,Claude,"Fusion RRF popularity + cooc, poids réglés par scénario (tune_weights)",0.145902,0.162512,0.132372,,Gardée : meilleure version (+0.0014 vs cooc-full) ; soumise : submissions/2026-11-28_1916_pop_cooc.csv,0.306414
+cooc-baseline-fill,2026-11-28,Codex,Top 50 cooc complété par popularité,0.145516,0.161859,0.132171,,Baseline locale : +0.001019 vs cooc seule. Recall@500 du pool cooc avant complétion,0.312989
