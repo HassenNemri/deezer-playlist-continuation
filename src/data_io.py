@@ -93,3 +93,32 @@ def dequantize(codes, scale) -> np.ndarray:
     if scale.ndim == 1 and scale.shape[0] == codes.shape[0] != codes.shape[-1]:
         scale = scale[:, None]  # un scale par ligne
     return codes.astype(np.float32) * scale
+
+
+def load_valid_ids(path: str | Path | None = None) -> set[str]:
+    """Ids des playlists de validation, à exclure de toute construction de source (règle 1)."""
+    from src.config import VALID_IDS_PATH
+    with open(path or VALID_IDS_PATH, encoding="utf-8") as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def load_inputs(split: str) -> pd.DataFrame:
+    """Playlists à compléter : DataFrame[playlist_id, title, tracks (list[str]), scenario].
+
+    split = "valid" (artifacts/valid_inputs.jsonl) ou "test" (dataset/playlists/test-input).
+    title vide = "" ; scenario déduit de (titre non vide, nombre de seeds) comme evaluate.py.
+    """
+    import json
+    from src.config import TEST_GLOB, VALID_INPUTS_PATH, scenario_of
+
+    if split == "valid":
+        with open(VALID_INPUTS_PATH, encoding="utf-8") as f:
+            df = pd.DataFrame([json.loads(line) for line in f if line.strip()])
+    elif split == "test":
+        df = query(f"SELECT playlist_id, title, tracks FROM read_parquet('{TEST_GLOB.as_posix()}')")
+    else:
+        raise ValueError(f"split inconnu : {split!r}")
+    df = ids_to_str(df)
+    df["title"] = df["title"].fillna("").astype(str)
+    df["scenario"] = [scenario_of(t, len(tr)) for t, tr in zip(df["title"], df["tracks"])]
+    return df[["playlist_id", "title", "tracks", "scenario"]]

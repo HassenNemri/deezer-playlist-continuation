@@ -12,8 +12,8 @@ import pandas as pd
 
 from src.config import K, N_TEST_PLAYLISTS
 
-# TODO: aligner sur l'en-tête exact demandé par l'énoncé si différent.
-SUBMISSION_HEADER = ["playlist_id", "track_id", "rank"]
+# En-tête exact exigé par src/evaluate.py.
+SUBMISSION_HEADER = ["playlist_id", "rank", "track_id"]
 
 
 def _provided_tracks(inputs: pd.DataFrame) -> dict[str, set[str]]:
@@ -29,7 +29,7 @@ def fill_to_50(
     inputs : DataFrame[playlist_id, title, tracks].
     popular_tracks : track_id triés par popularité décroissante (calculée hors validation).
     Retire les morceaux fournis et les doublons, garde l'ordre des preds, puis complète.
-    Renvoie DataFrame[playlist_id, track_id, rank] avec rank de 1 à k.
+    Renvoie DataFrame[playlist_id, rank, track_id] avec rank de 1 à k.
     Toutes les playlists de inputs sont présentes, même sans prédiction.
     """
     provided = _provided_tracks(inputs)
@@ -52,7 +52,7 @@ def fill_to_50(
                     chosen.append(t)
         if len(chosen) < k:
             raise ValueError(f"popular_tracks trop court pour compléter la playlist {pid}")
-        rows.extend((pid, t, r) for r, t in enumerate(chosen, start=1))
+        rows.extend((pid, r, t) for r, t in enumerate(chosen, start=1))
     return pd.DataFrame(rows, columns=SUBMISSION_HEADER)
 
 
@@ -117,11 +117,14 @@ def check_submission(
         raise AssertionError("Soumission invalide :\n- " + "\n- ".join(errors))
 
 
-def write_submission(sub: pd.DataFrame, path: str | Path, test_inputs: pd.DataFrame) -> Path:
-    """Écrit le CSV (ids en str, sans index) puis le vérifie avec check_submission."""
+def write_submission(
+    sub: pd.DataFrame, path: str | Path, test_inputs: pd.DataFrame, n_playlists: int | None = None
+) -> Path:
+    """Écrit le CSV (ids en str, sans index, UTF-8, fins de ligne \\n) puis le vérifie avec
+    check_submission. n_playlists : défaut = len(test_inputs) (5000 en validation, 7000 en test)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sub = sub[SUBMISSION_HEADER].astype({"playlist_id": str, "track_id": str})
-    sub.sort_values(["playlist_id", "rank"]).to_csv(path, index=False)
-    check_submission(path, test_inputs)
+    sub.sort_values(["playlist_id", "rank"]).to_csv(path, index=False, lineterminator="\n")
+    check_submission(path, test_inputs, n_playlists=n_playlists or test_inputs["playlist_id"].nunique())
     return path

@@ -8,21 +8,59 @@ SUBMISSIONS_DIR = ROOT / "submissions"
 NOTEBOOKS_DIR = ROOT / "notebooks"
 EXPERIMENTS_CSV = ROOT / "experiments.csv"
 VALID_IDS_PATH = ARTIFACTS_DIR / "valid_ids.txt"
+VALID_INPUTS_PATH = ARTIFACTS_DIR / "valid_inputs.jsonl"
+VALID_TARGETS_PATH = ARTIFACTS_DIR / "valid_targets.jsonl"
+TRAIN_GLOB = DATASET_DIR / "playlists" / "train" / "playlists_train-part-*.parquet"
+TEST_GLOB = DATASET_DIR / "playlists" / "test-input" / "playlists_test_input-0*.parquet"
+TRACKS_GLOB = DATASET_DIR / "tracks" / "tracks_metadata-part-*.parquet"
 
 SEED = 2026
 K = 50                  # morceaux à prédire par playlist
 N_CANDIDATES = 500      # taille du pool de candidats avant ranking
 N_TEST_PLAYLISTS = 7000
+N_VALID = 5000          # playlists d'entraînement mises de côté pour la validation
 
-# Proportions des 6 scénarios du test, utilisées par make_valid.py pour reproduire
-# la même distribution en validation.
-# TODO: remplacer noms et valeurs par ceux de l'énoncé ; la somme doit valoir 1.
-SCENARIO_PROPORTIONS = {
-    "scenario_1": 1 / 6,
-    "scenario_2": 1 / 6,
-    "scenario_3": 1 / 6,
-    "scenario_4": 1 / 6,
-    "scenario_5": 1 / 6,
-    "scenario_6": 1 / 6,
+# Les 6 scénarios du test : nom -> (titre fourni ?, nombre de seeds, sélection des seeds).
+# Un scénario est identifié sans ambiguïté par (titre non vide, nombre de seeds).
+SCENARIOS = {
+    "title_only":      (True, 0, "first"),
+    "title_first1":    (True, 1, "first"),
+    "first5_notitle":  (False, 5, "first"),
+    "first10_notitle": (False, 10, "first"),
+    "title_first10":   (True, 10, "first"),
+    "title_random25":  (True, 25, "random"),
 }
-assert abs(sum(SCENARIO_PROPORTIONS.values()) - 1) < 1e-9
+# Effectifs observés dans le test public (sur 7000 playlists).
+SCENARIO_TEST_COUNTS = {
+    "title_only": 702,
+    "title_first1": 682,
+    "first5_notitle": 710,
+    "first10_notitle": 722,
+    "title_first10": 3500,
+    "title_random25": 684,
+}
+assert sum(SCENARIO_TEST_COUNTS.values()) == N_TEST_PLAYLISTS
+SCENARIO_PROPORTIONS = {s: c / N_TEST_PLAYLISTS for s, c in SCENARIO_TEST_COUNTS.items()}
+SCENARIO_BY_KEY = {(has_title, n): s for s, (has_title, n, _) in SCENARIOS.items()}
+
+
+def scenario_of(title, n_seeds: int) -> str:
+    """Scénario d'une playlist d'après (titre non vide, nombre de seeds), comme evaluate.py."""
+    return SCENARIO_BY_KEY.get((bool(str(title or "").strip()), n_seeds), "other")
+
+
+# ---------------------------------------------------------------- Fusion (src/fuse.py)
+CANDIDATES_DIR = ARTIFACTS_DIR / "candidates"   # <source>_valid.parquet / <source>_test.parquet
+POPULAR_TRACKS_PATH = ARTIFACTS_DIR / "popular_tracks.parquet"  # cache popularité (hors valid)
+RRF_K = 60                                      # score fusionné = somme poids / (RRF_K + rang)
+FUSION_WEIGHT_GRID = (0.0, 0.5, 1.0, 2.0)
+
+# Poids de fusion par scénario et par source ; une source absente vaut 1.
+# Bloc réécrit automatiquement par fuse.tune_weights : ne pas éditer entre les marqueurs.
+# >>> FUSION_WEIGHTS
+FUSION_WEIGHTS: dict[str, dict[str, float]] = {}
+# <<< FUSION_WEIGHTS
+
+
+def fusion_weight(scenario: str, source: str) -> float:
+    return FUSION_WEIGHTS.get(scenario, {}).get(source, 1.0)
