@@ -1,0 +1,20 @@
+# Données et sorties (lourdes, jamais versionnées)
+dataset/*
+artifacts/*
+submissions/*
+!dataset/.gitkeep
+!artifacts/.gitkeep
+!submissions/.gitkeep
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+*.egg-info/
+
+# Divers
+.DS_Store
+Thumbs.db
+.idea/
+.claude/settings.local.json
