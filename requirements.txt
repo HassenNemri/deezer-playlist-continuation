@@ -12,3 +12,4 @@ tqdm
 jupyter
 ipykernel
 matplotlib
+faiss-cpu

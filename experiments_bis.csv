@@ -1,0 +1,11 @@
+id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision
+cooc-sample,2026-11-28,Codex,Co-occurrence sur 10 % du train,0.100893,0.113187,0.091008,,Recall@500 0.233325
+cooc-full,2026-11-28,Codex,Co-occurrence sur le train complet hors validation,0.144497,0.160579,0.131344,,Recall@500 0.312989
+emb-full-mc10,2026-11-28,SH,Embeddings collab FAISS profil moyen decay 0.9 (1 si 25 seeds) + repli titre/pop sur le train complet hors validation ; min_count 10 (736 942 morceaux),0.05427,0.05755,0.05134,,Recall@500 0.1845 ; collab seul 0.1519
+emb-full-mc35,2026-11-28,SH,Idem emb-full-mc10 avec min_count 35 (228 820 morceaux),0.06149,0.06575,0.05776,,Recall@500 0.1943 ; collab seul 0.1567 (max) ; retenu pour fuse (artifacts/emb_candidates_*_full.parquet)
+emb-full-mc250,2026-11-28,SH,Idem emb-full-mc10 avec min_count 250 (30 087 morceaux),0.07058,0.07773,0.06464,,Recall@500 0.1955 ; collab seul 0.1322 ; score@50 gonflé par biais popularité et repli titre ; non retenu
+emb-sample,2026-11-28,SH,Embeddings collaboratifs FAISS (profil moyen decay 0.9) + repli titre/pop sur part-0001 (~14 % du train),0.04265,0.04587,0.03986,,Recall@500 0.1515
+emb-mincount3,2026-11-28,SH,Embeddings collab FAISS profil moyen decay 0.9 + catalogue limité aux morceaux vus >= 3 fois (535 582 morceaux) + repli titre/pop sur part-0001,0.05082,0.05532,0.04700,,Recall@500 0.1718 ; gardé (vs emb-sample 0.04265)
+emb-multi,2026-11-28,SH,Embeddings collab FAISS kNN par seed (10 dernières seeds 200 voisins chacune somme pondérée decay 0.9) + min_count 5 + repli titre/pop sur part-0001,0.04983,0.05481,0.04568,,Recall@500 0.1781 ; rejeté (score@50 < emb-mincount5 0.05224)
+emb-decay1,2026-11-28,SH,Embeddings collab FAISS profil moyen decay 1.0 (moyenne simple) + min_count 5 + repli titre/pop sur part-0001,0.05256,0.05757,0.04836,,Recall@500 0.1756 ; gain marginal vs emb-mincount5 0.05224 (+0.0003 dans le bruit) ; effet opposé selon scénario
+emb-decay-scenario,2026-11-28,SH,Embeddings collab FAISS profil moyen decay 0.9 (1.0 si 25 seeds) + min_count 5 + repli titre/pop sur part-0001,0.05247,0.05765,0.04815,,Recall@500 0.1763 (meilleur) ; score = emb-decay1 0.05256 dans le bruit ; gardé pour fuse
