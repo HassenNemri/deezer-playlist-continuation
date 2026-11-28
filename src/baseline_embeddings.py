@@ -9,16 +9,17 @@ Pipeline
   5. Repli : morceaux les plus fréquents des playlists du train de même titre normalisé,
      puis popularité (fréquence dans le train) pour compléter jusqu'à K
 
-Modes
-  validate   : met de côté des playlists du train, simule les scénarios du test
-               (0, 1, 5, 10 premiers morceaux ou 25 au hasard ; titre selon le test-input),
-               et calcule le score officiel : moyenne harmonique de NDCG@50 et Recall@50.
-  submit     : prédit les 7 000 playlists du test, CSV playlist_id,rank,track_id (50 par playlist).
-  candidates : exporte 500 candidats par playlist pour le reranker.
+Modes (validation commune de src.make_valid, train lu en streaming hors valid_ids.txt)
+  validate   : Recall@500 et score@50 par scénario sur artifacts/valid_*.jsonl.
+  submit     : prédit les 7 000 playlists du test, CSV vérifié par check_submission.
+  candidates : écrit artifacts/candidates/embeddings_{valid,test}.parquet pour fuse.
+  Le calcul principal (et la calibration de min_count) : python -m src.candidates.embeddings
 
 Exemples
-  python baseline_embeddings.py validate   --data-dir participants --n-val 10000
-  python baseline_embeddings.py submit   --data-dir participants --out submission.csv
+    python -m src.make_valid                       # une fois : validation commune
+    python -m src.baseline_embeddings validate
+    python -m src.baseline_embeddings candidates
+    python -m src.baseline_embeddings submit
 
 Dépendances : pip install numpy pandas pyarrow faiss-cpu
 """
@@ -37,6 +38,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from src.config import ARTIFACTS_DIR, CANDIDATES_DIR, DATASET_DIR, K, N_CANDIDATES, SEED, SUBMISSIONS_DIR
 
 try:
     import faiss
@@ -58,7 +60,7 @@ def read_parts(pattern: str, columns: list[str] | None = None) -> pa.Table:
 
 
 def load_train(data_dir: str) -> pd.DataFrame:
-    t = read_parts(os.path.join(data_dir, "playlists/train/playlists_train-*.parquet"),
+    t = read_parts(os.path.join(data_dir, "playlists/train/playlists_train-part-*.parquet"), #ajout de part
                    ["playlist_id", "title", "tracks"])
     df = t.to_pandas()
     df["playlist_id"] = df["playlist_id"].astype(str)
@@ -67,7 +69,7 @@ def load_train(data_dir: str) -> pd.DataFrame:
 
 
 def load_test(data_dir: str) -> pd.DataFrame:
-    t = read_parts(os.path.join(data_dir, "playlists/test-input/playlists_test_input-*.parquet"),
+    t = read_parts(os.path.join(data_dir, "playlists/test-input/playlists_test_input-0*.parquet"),
                    ["playlist_id", "title", "tracks"])
     df = t.to_pandas()
     df["playlist_id"] = df["playlist_id"].astype(str)
@@ -75,10 +77,29 @@ def load_test(data_dir: str) -> pd.DataFrame:
     return df
 
 
-def load_collab_embeddings(data_dir: str):
-    """Renvoie (song_ids np.array[str], E float32 normalisé (n, d))."""
-    t = read_parts(os.path.join(data_dir, "tracks/tracks_metadata-*.parquet"),
-                   ["song_id", "collaborative_embedding", "collaborative_embedding_scale"])
+def load_collab_embeddings(data_dir: str, keep_ids=None):
+    """Renvoie (song_ids np.array[str], E float32 normalisé (n, d)).
+    keep_ids : si fourni, ne garde que ces morceaux (filtrage fichier par fichier, mémoire bornée)."""
+    files = sorted(glob.glob(os.path.join(str(data_dir), "tracks/tracks_metadata-*.parquet")))
+    if not files:
+        raise FileNotFoundError(f"Aucun fichier tracks_metadata dans {data_dir}")
+    keep = None if keep_ids is None else pa.array([str(s) for s in keep_ids], pa.string())
+    ids_parts, E_parts = [], []
+    for f in files:
+        t = pq.read_table(f, columns=["song_id", "collaborative_embedding",
+                                      "collaborative_embedding_scale"])
+        t = t.set_column(0, "song_id", pc.cast(t.column("song_id"), pa.string()))
+        if keep is not None:
+            t = t.filter(pc.is_in(t.column("song_id"), value_set=keep))
+        if t.num_rows:
+            ids, E = _embeddings_from_table(t)
+            ids_parts.append(ids); E_parts.append(E)
+    song_ids = np.concatenate(ids_parts)
+    E = np.concatenate(E_parts) if len(E_parts) > 1 else E_parts[0]
+    return song_ids, np.ascontiguousarray(E, dtype=np.float32)
+
+
+def _embeddings_from_table(t: pa.Table):
     emb = t.column("collaborative_embedding").combine_chunks()
     scale = t.column("collaborative_embedding_scale").combine_chunks()
     ok = pc.and_(emb.is_valid(), scale.is_valid())
@@ -96,7 +117,7 @@ def load_collab_embeddings(data_dir: str):
     keep = norms > 0
     E = E[keep] / norms[keep, None]
     song_ids = np.array([str(s) for s in ids.to_pylist()], dtype=object)[keep]
-    return song_ids, np.ascontiguousarray(E, dtype=np.float32)
+    return song_ids, E.astype(np.float32, copy=False)
 
 
 # --------------------------------------------------------------------------- titres
@@ -113,19 +134,30 @@ def norm_title(s) -> str:
 
 # --------------------------------------------------------------------------- modèle
 class EmbeddingBaseline:
-    def __init__(self, song_ids, E, train: pd.DataFrame, k: int = 500, decay: float = 0.9,
-                 catalog: str = "train", title_top: int = 1000):
+    #def __init__(self, song_ids, E, train: pd.DataFrame, k: int = N_CANDIDATES, decay: float = 0.9, #changement 1 : retirer les morceaux rares du catalogues => effet de bord
+    #             catalog: str = "train", title_top: int = 1000):
+    def __init__(self, song_ids, E, train: pd.DataFrame | None, k: int = N_CANDIDATES, decay: float = 0.9,
+                 catalog: str = "train", title_top: int = 1000, min_count: int = 1, mode: str = "mean",
+                 counts: pd.Series | None = None, title_source=None):
+        """train=None : mode streaming (train complet). Il faut alors fournir counts
+        (fréquences triées par ordre décroissant) et title_source(wanted, top) -> dict."""
+        self.mode = mode
+
         self.k, self.decay, self.title_top = k, decay, title_top
 
         # popularité = fréquence dans les playlists du train (repli)
-        flat = pd.Series([t for ts in train["tracks"] for t in ts], dtype=object)
-        counts = flat.value_counts()
+        if counts is None:
+            flat = pd.Series([t for ts in train["tracks"] for t in ts], dtype=object)
+            counts = flat.value_counts()
         self.popular = counts.index.to_numpy()[: max(5 * k, 5000)]
         self.train = train
+        self.title_source = title_source
 
         # catalogue de recherche
+        #if catalog == "train":
+        #    in_train = pd.Index(counts.index)
         if catalog == "train":
-            in_train = pd.Index(counts.index)
+            in_train = pd.Index(counts.index[counts.to_numpy() >= min_count])        
             mask = pd.Index(song_ids).isin(in_train)
             song_ids, E = song_ids[mask], E[mask]
         self.song_ids = song_ids
@@ -142,6 +174,11 @@ class EmbeddingBaseline:
         train ayant exactement ce titre normalisé."""
         wanted = {norm_title(t) for t in titles} - {""}
         if not wanted:
+            return
+        if self.train is None:
+            if self.title_source is not None:
+                self.title_lists.update(self.title_source(wanted - set(self.title_lists), self.title_top))
+            log(f"Listes par titre : {len(self.title_lists):,} titres connus, {len(wanted):,} demandés")
             return
         tn = self.train["title"].map(norm_title)
         sub = self.train.loc[tn.isin(wanted), "tracks"]
@@ -163,10 +200,37 @@ class EmbeddingBaseline:
         n = len(seeds)
         # poids selon la position dans la playlist (le dernier morceau pèse 1)
         pos = [i for i, s in enumerate(seeds) if s in self.id2row]
-        w = np.array([self.decay ** (n - 1 - p) for p in pos], dtype=np.float32)
+        #w = np.array([self.decay ** (n - 1 - p) for p in pos], dtype=np.float32) changement 2bis
+        decay = 1.0 if n >= 25 else self.decay # 25 seeds = tirage aléatoire, ordre sans sens
+        w = np.array([decay ** (n - 1 - p) for p in pos], dtype=np.float32)
         v = (self.E[rows] * w[:, None]).sum(0)
         nv = np.linalg.norm(v)
         return v / nv if nv > 0 else None
+
+    def _search_multi(self, seeds_all, out, n_last: int = 10, k_per_seed: int = 200,
+                      batch: int = 4096) -> None:
+        """kNN pour chaque seed, puis score(t) = somme_s w_s * cos(s, t), w_s = decay^(distance à la fin)."""
+        rows, owner, w = [], [], []
+        for i, seeds in enumerate(seeds_all):
+            n = len(seeds)
+            known = [(p, self.id2row[s]) for p, s in enumerate(seeds) if s in self.id2row][-n_last:]
+            for p, r in known:
+                rows.append(r); owner.append(i); w.append(self.decay ** (n - 1 - p))
+        log(f"{len(rows):,} requêtes FAISS (une par seed)")
+        acc: dict[int, dict] = defaultdict(lambda: defaultdict(float))
+        k_search = min(k_per_seed, self.index.ntotal)
+        for b in range(0, len(rows), batch):
+            D, I = self.index.search(self.E[rows[b:b + batch]], k_search)
+            for o, wt, irow, drow in zip(owner[b:b + batch], w[b:b + batch], I, D):
+                d = acc[o]
+                for r, x in zip(irow, drow):
+                    if r >= 0:
+                        d[r] += wt * float(x)
+        for i, d in acc.items():
+            top = sorted(d.items(), key=lambda kv: -kv[1])[: self.k + 25]
+            out[i] = [self.song_ids[r] for r, _ in top]
+            if self._scores is not None:
+                self._scores[i] = {self.song_ids[r]: s for r, s in top}
 
     def predict(self, df: pd.DataFrame, batch: int = 2048) -> list[list[str]]:
         self.prepare_titles(df["title"].tolist())
@@ -175,27 +239,36 @@ class EmbeddingBaseline:
         seeds_all = df["tracks"].tolist()
         titles = df["title"].map(norm_title).tolist()
 
+        """ Changement 2
         profiles, qidx = [], []
         for i, seeds in enumerate(seeds_all):
-            p = self._profile(seeds)
-            if p is not None:
-                profiles.append(p)
-                qidx.append(i)
-        log(f"{len(qidx):,}/{n:,} playlists ont un profil embedding")
-
-        # recherche par lots, triés par nombre de seeds pour limiter k_search
-        order = sorted(range(len(qidx)), key=lambda j: len(seeds_all[qidx[j]]))
-        for b in range(0, len(order), batch):
-            js = order[b:b + batch]
-            Q = np.stack([profiles[j] for j in js]).astype(np.float32)
-            k_search = min(self.k + max(len(seeds_all[qidx[j]]) for j in js), self.index.ntotal)
-            D, I = self.index.search(Q, k_search)
-            for j, row, drow in zip(js, I, D):
-                i = qidx[j]
-                out[i] = [self.song_ids[r] for r in row if r >= 0]
-                if self._scores is not None:
+            ...
                     self._scores[i] = {self.song_ids[r]: float(x) for r, x in zip(row, drow) if r >= 0}
+        """
+        if self.mode == "multi":
+            self._search_multi(seeds_all, out)
+        else:
+            profiles, qidx = [], []
+            for i, seeds in enumerate(seeds_all):
+                p = self._profile(seeds)
+                if p is not None:
+                    profiles.append(p)
+                    qidx.append(i)
+            log(f"{len(qidx):,}/{n:,} playlists ont un profil embedding")
 
+            # recherche par lots, triés par nombre de seeds pour limiter k_search
+            order = sorted(range(len(qidx)), key=lambda j: len(seeds_all[qidx[j]]))
+            for b in range(0, len(order), batch):
+                js = order[b:b + batch]
+                Q = np.stack([profiles[j] for j in js]).astype(np.float32)
+                k_search = min(self.k + max(len(seeds_all[qidx[j]]) for j in js), self.index.ntotal)
+                D, I = self.index.search(Q, k_search)
+                for j, row, drow in zip(js, I, D):
+                    i = qidx[j]
+                    out[i] = [self.song_ids[r] for r in row if r >= 0]
+                    if self._scores is not None:
+                        self._scores[i] = {self.song_ids[r]: float(x) for r, x in zip(row, drow) if r >= 0}
+        
         for i in range(n):
             out[i] = self._finalize(out[i] or [], seeds_all[i], titles[i], i)
         return out
@@ -353,56 +426,46 @@ def write_submission(df: pd.DataFrame, preds, path: str, k: int = 50) -> None:
 
 
 def main():
+    """Modes branchés sur la validation commune (artifacts/valid_*.jsonl, src.make_valid) :
+    le train est lu en streaming, playlists de artifacts/valid_ids.txt exclues (règle 1)."""
+    from src.candidates import embeddings as ec
+    from src.data_io import load_inputs
+
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["validate", "submit", "candidates"],
-                    help="candidates : écrit candidates_val.parquet (+ val_truth.parquet) "
-                         "et candidates_test.parquet pour le reranker")
-    ap.add_argument("--data-dir", default="participants")
-    ap.add_argument("--k", type=int, default=50, help="taille de la liste soumise (officiel : 50)")
-    ap.add_argument("--n-cand", type=int, default=500,
-                    help="taille de la liste de candidats (export reranker, rappel en validation)")
-    ap.add_argument("--decay", type=float, default=0.9)
-    ap.add_argument("--catalog", choices=["train", "all"], default="train",
-                    help="train = ne recommander que des morceaux vus dans le train")
-    ap.add_argument("--n-val", type=int, default=10000)
-    ap.add_argument("--out", default="submission.csv")
-    ap.add_argument("--seed", type=int, default=42)
+                    help="candidates : écrit artifacts/candidates/embeddings_{valid,test}.parquet")
+    ap.add_argument("--k", type=int, default=K, help="taille de la liste soumise (officiel : 50)")
+    ap.add_argument("--decay", type=float, default=ec.DECAY)
+    ap.add_argument("--min-count", type=int, default=ec.MIN_COUNT)
+    ap.add_argument("--out", default=str(SUBMISSIONS_DIR / "embeddings_test.csv"))
     a = ap.parse_args()
 
     if faiss is None:
         raise SystemExit("pip install faiss-cpu")
-    log("Chargement des playlists")
-    train, test = load_train(a.data_dir), load_test(a.data_dir)
-    log(f"train {len(train):,} playlists, test {len(test):,}")
-    log("Chargement des embeddings collaboratifs")
-    song_ids, E = load_collab_embeddings(a.data_dir)
-    log(f"{len(song_ids):,} morceaux avec embedding, dim {E.shape[1]}")
-    kw = dict(decay=a.decay, catalog=a.catalog)
+    model = ec.fit(min_count=a.min_count, decay=a.decay, k=N_CANDIDATES)
 
     if a.mode == "validate":
-        rng = np.random.default_rng(a.seed)
-        rest, val = sample_scenarios(train, test, a.n_val, rng)
-        # une seule liste de n_cand : ses k premiers sont exactement la liste soumise
-        model = EmbeddingBaseline(song_ids, E, rest, k=max(a.k, a.n_cand), **kw)
-        preds = model.predict(val)
-        res = report(val, preds, a.k, a.n_cand)
-        res.drop(columns=["tracks", "hidden"]).to_csv("validation_details.csv", index=False)
+        from src.score import candidates_recall, load_valid, score_by_scenario
+        inputs, valid = load_inputs("valid"), load_valid()
+        cands = model.candidates(inputs)
+        print(candidates_recall(ec.to_contract(cands), valid, n=N_CANDIDATES).round(4).to_string())
+        full = cands[cands["rank_final"] <= a.k].rename(columns={"song_id": "track_id", "rank_final": "rank"})
+        print(score_by_scenario(full, valid, strict=False).round(5).to_string())
     elif a.mode == "submit":
-        model = EmbeddingBaseline(song_ids, E, train, k=a.k, **kw)
-        write_submission(test, model.predict(test), a.out, a.k)
+        from src.submit import write_submission
+        test = load_inputs("test")
+        model.k = a.k
+        preds = model.predict(test)
+        sub = pd.DataFrame([(pid, r, t) for pid, p in zip(test["playlist_id"], preds)
+                            for r, t in enumerate(p[: a.k], 1)], columns=["playlist_id", "rank", "track_id"])
+        write_submission(sub, a.out, test)  # écrit + check_submission (règle 4)
+        log(f"Soumission écrite et vérifiée : {a.out}")
     else:
-        # mêmes playlists de validation que le mode validate (même --seed)
-        rng = np.random.default_rng(a.seed)
-        rest, val = sample_scenarios(train, test, a.n_val, rng)
-        model = EmbeddingBaseline(song_ids, E, rest, k=a.n_cand, **kw)
-        model.candidates(val).to_parquet("candidates_val.parquet", index=False)
-        val[["playlist_id", "title", "tracks"]].to_parquet("val_input.parquet", index=False)
-        val[["playlist_id", "hidden"]].rename(columns={"hidden": "truth"}).to_parquet(
-            "val_truth.parquet", index=False)
-        model = EmbeddingBaseline(song_ids, E, train, k=a.n_cand, **kw)
-        model.candidates(test).to_parquet("candidates_test.parquet", index=False)
-        log("Écrits : candidates_val.parquet, val_input.parquet, val_truth.parquet, "
-            "candidates_test.parquet")
+        CANDIDATES_DIR.mkdir(parents=True, exist_ok=True)
+        for split in ("valid", "test"):
+            cand = ec.generate(load_inputs(split), N_CANDIDATES, model=model)
+            cand.to_parquet(CANDIDATES_DIR / f"embeddings_{split}.parquet", index=False)
+            log(f"embeddings_{split}.parquet : {len(cand):,} candidats")
 
 
 if __name__ == "__main__":
