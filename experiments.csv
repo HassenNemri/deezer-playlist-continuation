@@ -5,3 +5,14 @@ popularity,2026-11-28 16:58,Claude,Popularité : 500 morceaux les plus fréquent
 fusion-pop-cooc-w1,2026-11-28 19:05,Claude,"Fusion RRF (k=60) popularity + cooc, tous les poids à 1",0.100280,0.106771,0.094533,,"Rejetée : moins bien que cooc seule (0.144497), la popularité dilue cooc",0.277411
 fusion-pop-cooc-tuned,2026-11-28 19:16,Claude,"Fusion RRF popularity + cooc, poids réglés par scénario (tune_weights)",0.145902,0.162512,0.132372,,Gardée : meilleure version (+0.0014 vs cooc-full) ; soumise : submissions/2026-11-28_1916_pop_cooc.csv,0.306414
 cooc-baseline-fill,2026-11-28,Codex,Top 50 cooc complété par popularité,0.145516,0.161859,0.132171,,Baseline locale : +0.001019 vs cooc seule. Recall@500 du pool cooc avant complétion,0.312989
+popularity-k1000,2026-11-29 03:25,Claude,"popularity seule, 1000 candidats, référence hors valid ∪ rank",0.011025,0.014045,0.009074,,"Gardée : repli title_only, apport propre -0.017",0.048117
+artist-k1000,2026-11-29 03:25,Claude,"artist seule, 1000 candidats, référence hors valid ∪ rank",0.075306,0.083126,0.068832,,Gardée : apport propre -0.017,0.138198
+title-k1000,2026-11-29 03:25,Claude,"title seule, 1000 candidats, référence hors valid ∪ rank",0.055580,0.064089,0.049066,,Gardée : seule source utile pour title_only ; plus gros apport propre (-0.031),0.121968
+playlist_knn-k1000,2026-11-29 03:25,Claude,"playlist_knn seule, 1000 candidats, référence hors valid ∪ rank",0.152700,0.172643,0.136888,,Gardée : meilleure source seule ; apport propre -0.026 de recall d'union,0.320802
+embeddings-k1000,2026-11-29 03:25,Claude,"embeddings seule, 1000 candidats, référence hors valid ∪ rank",0.026366,0.028245,0.024721,,"Gardée (faible seule) : apport propre -0.019 ; à améliorer (min_count, decay, seeds hors référence)",0.108478
+cooc-k1000,2026-11-29 03:25,Claude,"cooc seule, 1000 candidats, référence hors valid ∪ rank",0.145790,0.161924,0.132580,,Gardée : apport propre -0.026 de recall d'union,0.321772
+union-6sources-k1000,2026-11-29 03:25,Claude,"Union des 6 sources (oracle) : 4114 candidats/playlist, recall 0.5211, oracle recall@50 0.4811",,0.713182,0.481053,,Plafond du ranker ; pool RRF top 1000 = recall 0.399,
+rrf6-equal,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration equal",0.158807,0.176187,0.144548,,Rejetée : moins bien que scenario_strength,
+rrf6-reduced_popularity,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration reduced_popularity",0.162504,0.180105,0.148038,,Rejetée : moins bien que scenario_strength,
+rrf6-scenario_strength,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration scenario_strength",0.167461,0.187783,0.151108,,Gardée : meilleure version (+0.0216 vs fusion-pop-cooc-tuned) ; soumission submission_rrf.csv,
+rrf6-scenario_dominant,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration scenario_dominant",0.167381,0.188344,0.150617,,Rejetée : moins bien que scenario_strength,
