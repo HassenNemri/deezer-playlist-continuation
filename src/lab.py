@@ -363,6 +363,63 @@ def check(feats, sample=400_000):
     return t
 
 
+def final(mode):
+    """Réentraînement final sans arrêt anticipé, nombre d'arbres fixé d'après les runs précédents.
+
+    mode "check"  : sur TOUT rank (holdout compris), mesure sur dev -> la procédure ne doit pas dégrader.
+    mode "submit" : sur rank ∪ valid (arbres × 1,15 pour +50 % de données), soumission test.
+    """
+    import lightgbm as lgb
+    from src.data_io import load_inputs
+    from src.evaluate import predictions
+    from src.submit import check_submission, write_submission
+
+    t0 = time.time()
+    best = json.loads(BEST.read_text(encoding="utf8"))
+    feats, n = best["feats"], best.get("n_members", 1)
+    members = members_of(best["params"])
+    files = [OUT / f"model_{best['name']}.txt"] if n == 1 else [OUT / f"model_{best['name']}_{k}.txt" for k in range(n)]
+    trees = [lgb.Booster(model_file=str(f)).num_trees() for f in files]
+    scale = 1.0 if mode == "check" else 1.15
+    cols = list(dict.fromkeys([*feats, "scenario"]))
+    data = pd.concat([load("rank", cols)] + ([load("valid", cols)] if mode == "submit" else []), ignore_index=True)
+    rng = np.random.default_rng(SEED)
+    y = data["label"].to_numpy()
+    neg_rank = pd.Series(rng.random(len(data))).where(y == 0).groupby(data["playlist_id"].to_numpy()).rank()
+    data = data[(y == 1) | (neg_rank.to_numpy() <= NEGATIVES)]
+    groups = data.groupby("playlist_id", sort=False).size().to_numpy()
+    log(f"final {mode} : {len(groups):,} playlists, {len(data):,} lignes, arbres {trees} × {scale}")
+    boosters = []
+    for k, (m, t) in enumerate(zip(members, trees)):
+        p = {**PARAMS, **m, "n_estimators": int(round(t * scale))}
+        for key in ("negatives", "train_frac", "lib"):
+            p.pop(key, None)
+        model = lgb.LGBMRanker(**p)
+        model.fit(data[feats], data["label"], group=groups,
+                  categorical_feature=["scenario"] if "scenario" in feats else "auto")
+        boosters.append(model.booster_)
+        if mode == "submit":
+            model.booster_.save_model(str(OUT / f"model_final_{k}.txt"))
+    del data
+    gc.collect()
+    target = load("valid" if mode == "check" else "test", feats)
+    scores = combine(target, [b.predict(target[feats]) for b in boosters])
+    if mode == "check":
+        pp = valid_per_playlist(scores, target).loc[ids(DEV_IDS)]
+        ref = pd.read_parquet(OUT / f"pp_{best['name']}.parquet")
+        ci = bootstrap(pp, ref)
+        log(f"final check : dev {summary(pp)['ALL']:.4f} vs {summary(ref)['ALL']:.4f} (avec arrêt anticipé) ; "
+            f"écart IC95 [{ci[0]:+.4f}, {ci[2]:+.4f}] ({time.time() - t0:.0f}s)")
+        return
+    sub = _finalize(_top50(target, scores), "test")
+    inputs = load_inputs("test")
+    path = SUBMISSIONS_DIR / f"{datetime.now():%Y-%m-%d_%H%M}_final_rank_valid.csv"
+    write_submission(sub, path, inputs, n_playlists=config.N_TEST_PLAYLISTS)
+    check_submission(path, inputs)
+    predictions(path, {pid: (set(t),) for pid, t in inputs[["playlist_id", "tracks"]].itertuples(index=False)})
+    log(f"{path} : {len(sub):,} lignes, check_submission et evaluate.predictions OK ({time.time() - t0:.0f}s)")
+
+
 def lock():
     best = json.loads(BEST.read_text(encoding="utf8"))
     df = load("valid", best["feats"])
@@ -421,6 +478,8 @@ def main():
         check(sys.argv[2].split(","))
     elif cmd == "lock":
         lock()
+    elif cmd == "final":
+        final(sys.argv[2])
     elif cmd == "submit":
         submit(sys.argv[2])
 

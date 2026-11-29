@@ -32,3 +32,6 @@ lab-ens3,2026-11-29 08:13,Claude,"[dev 4000] Moyenne de rangs de 3 modèles (lam
 lab-cooc2,2026-11-29 08:38,Claude,"[dev 4000] Variantes de co-occurrence : P(seed|cand), pondération 1/longueur, 3 derniers seeds, min, écart-type (7 features) (58 features)",0.193992,,,,"REJETÉ : gain dev -0.0005, IC95 [-0.0014, +0.0003]",
 lab-als,2026-11-29 08:55,Claude,"[dev 4000] Score ALS (128 facteurs) entraîné sur la référence, vecteur playlist recalculé depuis les seeds (2 features) (53 features)",0.194618,,,,"REJETÉ : gain dev +0.0001, IC95 [-0.0006, +0.0008]",
 lab-ens4_xgb,2026-11-29 09:11,Claude,[dev 4000] Ensemble : ens3 + XGBoost rank:ndcg (4 membres) (51 features),0.194673,,,,"REJETÉ : gain dev +0.0001, IC95 [-0.0002, +0.0006]",
+lab-learning-curve,2026-11-29 08:45,Claude,[dev 4000] Courbe d apprentissage modèle unique t100 : 2250 pl. 0.1881 / 4500 pl. 0.1915 / 9000 pl. 0.1932,0.193196,,,,Mesure : chaque doublement rapporte ~2x moins,
+lab-final-check,2026-11-29 09:17,Claude,"[dev 4000] ens3 réentraîné sur tout rank, arbres fixés, sans arrêt anticipé",0.1939,,,,"Neutre : écart IC95 [-0.0013, +0.0001] vs ens3 ; procédure validée",
+lab-final-rank-valid,2026-11-29 09:26,Claude,"ens3 réentraîné sur rank ∪ valid (15000 playlists, arbres x1.15) ; non mesurable sur valid",,,,,Soumission 2026-11-29_0926_final_rank_valid.csv (option),
