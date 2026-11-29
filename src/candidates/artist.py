@@ -26,17 +26,24 @@ def _artist_statistics(seed_ids, reference, limit):
         connection.register("query_artists", pa.table({"artist_id": sorted(set(seeds.values()))}))
         reference.register(connection)
         # Fréquence = une présence par playlist. On limite la jointure aux artistes demandés.
+        # Les occurrences (66 M lignes) sont d'abord filtrées sur les morceaux de ces artistes
+        # puis comptées par morceau, AVANT la jointure : même résultat, mémoire bornée.
+        connection.execute("""
+            CREATE TEMP TABLE artist_catalog AS
+            SELECT DISTINCT song_id, artist_id
+            FROM catalog SEMI JOIN query_artists USING (artist_id)
+            WHERE nullif(trim(song_id), '') IS NOT NULL
+        """)
         rows = connection.execute("""
-            WITH artist_catalog AS (
-                SELECT DISTINCT song_id, artist_id
-                FROM catalog SEMI JOIN query_artists USING (artist_id)
-                WHERE nullif(trim(song_id), '') IS NOT NULL
-            ), occurrences AS (
+            WITH occurrences AS (
                 SELECT unnest(list_distinct(tracks)) AS song_id FROM reference_playlists
+            ), song_counts AS (
+                SELECT song_id, count(*) AS frequency
+                FROM occurrences SEMI JOIN artist_catalog USING (song_id)
+                GROUP BY song_id
             ), frequencies AS (
-                SELECT artist_id, song_id, count(*) AS frequency
-                FROM occurrences JOIN artist_catalog USING (song_id)
-                GROUP BY artist_id, song_id
+                SELECT artist_id, song_id, frequency
+                FROM song_counts JOIN artist_catalog USING (song_id)
             )
             SELECT artist_id, song_id,
                    frequency / sum(frequency) OVER (PARTITION BY artist_id) AS popularity

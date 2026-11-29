@@ -88,7 +88,7 @@ def _recommend(module, name, requests, reference):
     connect = duckdb.connect
     settings = {"threads": "2", "memory_limit": "1536MB",
                 "temp_directory": str(WORK / "duckdb_spill"),
-                "max_temp_directory_size": "3072MB"}
+                "max_temp_directory_size": "20GB"}
     WORK.mkdir(parents=True, exist_ok=True)
 
     def bounded_connect(*args, **kwargs):
