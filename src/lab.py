@@ -135,12 +135,22 @@ def fit(feats, params=None, rank=None, return_hold=False):
     negatives = params.pop("negatives", NEGATIVES)
     cols = list(dict.fromkeys([*feats, "scenario"]))
     rank = rank if rank is not None else load("rank", cols)
+    train_frac = params.pop("train_frac", 1.0)
     fit_df, hold = _rank_split(rank, negatives)
+    if train_frac < 1:  # courbe d'apprentissage : sous-ensemble déterministe des playlists d'entraînement
+        pids = np.sort(fit_df["playlist_id"].unique())
+        keep = np.random.default_rng(SEED + 1).choice(pids, int(len(pids) * train_frac), replace=False)
+        fit_df = fit_df[fit_df["playlist_id"].isin(set(keep))]
     gc.collect()
     gf = fit_df.groupby("playlist_id", sort=False).size().to_numpy()
     gh = hold.groupby("playlist_id", sort=False).size().to_numpy()
     objective = params.get("objective")
     cat = ["scenario"] if "scenario" in feats else "auto"
+    if params.pop("lib", "lgb") == "xgb":
+        booster, it = _fit_xgb(feats, params, fit_df, hold)
+        if return_hold:
+            return booster, it, hold_ndcg(hold, booster.predict(hold[feats], num_iteration=it))
+        return booster, it
     if objective in ("lambdarank", "rank_xendcg"):
         model = lgb.LGBMRanker(**params)
         model.fit(fit_df[feats], fit_df["label"], group=gf, eval_set=[(hold[feats], hold["label"])],
@@ -155,6 +165,40 @@ def fit(feats, params=None, rank=None, return_hold=False):
     if return_hold:
         return model.booster_, it, hold_ndcg(hold, model.booster_.predict(hold[feats], num_iteration=it))
     return model.booster_, it
+
+
+class XGBWrap:
+    """Interface commune avec lightgbm.Booster : predict / save_model / feature_importance."""
+
+    def __init__(self, booster, feats):
+        self.booster, self.feats = booster, feats
+
+    def predict(self, X, num_iteration=None):
+        import xgboost as xgb
+        it = (0, num_iteration) if num_iteration else (0, 0)
+        return self.booster.predict(xgb.DMatrix(X[self.feats].to_numpy(np.float32), missing=np.nan),
+                                    iteration_range=it)
+
+    def save_model(self, path, num_iteration=None):
+        self.booster.save_model(str(path).replace(".txt", ".json"))
+
+
+def _fit_xgb(feats, params, fit_df, hold):
+    import xgboost as xgb
+
+    def dm(df):
+        d = xgb.DMatrix(df[feats].to_numpy(np.float32), label=df["label"].to_numpy(), missing=np.nan)
+        d.set_group(df.groupby("playlist_id", sort=False).size().to_numpy())
+        return d
+
+    xp = {"objective": "rank:ndcg", "eval_metric": f"ndcg@{K}", "eta": params.get("learning_rate", 0.05),
+          "max_depth": params.get("max_depth", 8), "min_child_weight": 50, "subsample": 0.8,
+          "colsample_bytree": 0.8, "lambda": 1.0, "tree_method": "hist", "nthread": 8, "seed": SEED,
+          "lambdarank_pair_method": "topk", "lambdarank_num_pair_per_sample": K + 50}
+    dfit, dhold = dm(fit_df), dm(hold)
+    b = xgb.train(xp, dfit, num_boost_round=3000, evals=[(dhold, "hold")], early_stopping_rounds=100,
+                  verbose_eval=False)
+    return XGBWrap(b, feats), int(b.best_iteration) + 1
 
 
 def tune(configs):
@@ -196,8 +240,17 @@ def combine(df, scores_list):
 
 def model_scores(name, n_members, df, feats):
     import lightgbm as lgb
+    import xgboost as xgb
     files = [OUT / f"model_{name}.txt"] if n_members == 1 else [OUT / f"model_{name}_{k}.txt" for k in range(n_members)]
-    return combine(df, [lgb.Booster(model_file=str(f)).predict(df[feats]) for f in files])
+    scores = []
+    for f in files:
+        if f.exists():
+            scores.append(lgb.Booster(model_file=str(f)).predict(df[feats]))
+        else:  # membre XGBoost (enregistré en .json, déjà tronqué à la meilleure itération par best_iteration)
+            b = xgb.Booster(model_file=str(f).replace(".txt", ".json"))
+            scores.append(b.predict(xgb.DMatrix(df[feats].to_numpy(np.float32), missing=np.nan),
+                                    iteration_range=(0, int(b.attr("best_iteration")) + 1)))
+    return combine(df, scores)
 
 
 def valid_per_playlist(scores, df):

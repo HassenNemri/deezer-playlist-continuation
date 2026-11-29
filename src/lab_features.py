@@ -398,6 +398,133 @@ def build_text(split):
     log(f"extra_text_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
 
 
+COOC2 = ["co_inv_mean", "co_inv_max", "co_w_mean", "co_w_max", "co_last3_cond", "co_cond_min", "co_cond_std"]
+
+
+def build_cooc2(split):
+    """Variantes de co-occurrence : P(seed|candidat), pondération 1/longueur, 3 derniers seeds."""
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsr()
+    plen = np.diff(X.indptr).astype(np.float32)
+    Xw = sp.csr_matrix((X.data / plen[np.repeat(np.arange(X.shape[0]), np.diff(X.indptr))], X.indices, X.indptr),
+                       shape=X.shape)
+    Xt = X.T.tocsr()
+    pop = np.diff(Xt.indptr).astype(np.float64)
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    inputs = load_inputs(split).set_index("playlist_id").loc[pl_ids]
+    seed_lists = [[str(t) for t in s] for s in inputs["tracks"]]
+    flat = pc.index_in(pa.array([t for s in seed_lists for t in s], pa.string()), value_set=universe)
+    flat = flat.to_numpy(zero_copy_only=False)
+    offs = np.cumsum([0] + [len(s) for s in seed_lists])
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in COOC2}
+    lookup = np.full(X.shape[1], -1, np.int64)
+    for i in range(len(pl_ids)):
+        a, b = starts[i], starts[i + 1]
+        raw = flat[offs[i]:offs[i + 1]]
+        s = raw[~np.isnan(raw)].astype(np.int64) if raw.dtype.kind == "f" else raw.astype(np.int64)
+        s = s[pop[s] > 0] if len(s) else s
+        if not len(s):
+            continue
+        c = cand[a:b]
+        lookup[c] = np.arange(len(c))
+        Ts = Xt[s]
+        mats = []
+        for right in (X, Xw):
+            R = (Ts @ right).tocsr()
+            rr = np.repeat(np.arange(len(s)), np.diff(R.indptr))
+            pos = lookup[R.indices]
+            m = pos >= 0
+            M = np.zeros((len(s), len(c)), np.float64)
+            M[rr[m], pos[m]] = R.data[m]
+            mats.append(M)
+        lookup[c] = -1
+        M, W = mats
+        ps = pop[s][:, None]
+        pcand = np.maximum(pop[c], 1)[None, :]
+        cond = M / ps
+        inv = M / pcand
+        wn = W / ps
+        out["co_inv_mean"][a:b] = inv.mean(0)
+        out["co_inv_max"][a:b] = inv.max(0)
+        out["co_w_mean"][a:b] = wn.mean(0)
+        out["co_w_max"][a:b] = wn.max(0)
+        out["co_last3_cond"][a:b] = cond[-3:].mean(0)
+        out["co_cond_min"][a:b] = cond.min(0)
+        out["co_cond_std"][a:b] = cond.std(0)
+        if i % 2000 == 0 and i:
+            log(f"  cooc2 {split} : {i:,}/{len(pl_ids):,} ({time.time() - t0:.0f}s)")
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_cooc2_{split}.parquet")
+    log(f"extra_cooc2_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
+ALS = ["als_dot", "als_cos", "als_known"]
+ALS_PATH = OUT / "als_items.npy"
+ALS_CFG = dict(factors=128, regularization=0.05, alpha=10.0, iterations=12)
+
+
+def train_als():
+    """ALS implicite (Hu et al. 2008) sur la matrice de RÉFÉRENCE ; on ne garde que les facteurs morceaux."""
+    import os
+
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    from implicit.cpu.als import AlternatingLeastSquares
+
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsr()
+    model = AlternatingLeastSquares(**ALS_CFG, random_state=2026, num_threads=8)
+    model.fit(X, show_progress=False)
+    np.save(ALS_PATH, np.asarray(model.item_factors, np.float32))
+    log(f"ALS : {X.shape[0]:,} playlists × {X.shape[1]:,} morceaux, {ALS_CFG} ({time.time() - t0:.0f}s)")
+
+
+def build_als(split):
+    """u = vecteur de la playlist recalculé à partir de ses seeds seulement (formule ALS fermée)."""
+    t0 = time.time()
+    Y = np.load(ALS_PATH)
+    X = sp.load_npz(MATRIX).tocsr()
+    pop = np.diff(X.tocsc().indptr)
+    del X
+    known_item = pop > 0
+    reg, alpha = ALS_CFG["regularization"], ALS_CFG["alpha"]
+    YtY = Y.T @ Y
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    inputs = load_inputs(split).set_index("playlist_id").loc[pl_ids]
+    seed_lists = [[str(t) for t in s] for s in inputs["tracks"]]
+    flat = pc.index_in(pa.array([t for s in seed_lists for t in s], pa.string()), value_set=universe)
+    flat = flat.to_numpy(zero_copy_only=False)
+    offs = np.cumsum([0] + [len(s) for s in seed_lists])
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in ALS}
+    eye = reg * np.eye(Y.shape[1], dtype=np.float64)
+    for i in range(len(pl_ids)):
+        a, b = starts[i], starts[i + 1]
+        c = cand[a:b]
+        out["als_known"][a:b] = known_item[c]
+        raw = flat[offs[i]:offs[i + 1]]
+        s = raw[~np.isnan(raw)].astype(np.int64) if raw.dtype.kind == "f" else raw.astype(np.int64)
+        s = s[known_item[s]] if len(s) else s
+        if not len(s):
+            continue
+        Ys = Y[s].astype(np.float64)
+        A = YtY + alpha * Ys.T @ Ys + eye
+        u = np.linalg.solve(A, (1 + alpha) * Ys.sum(0))
+        Yc = Y[c].astype(np.float64)
+        dot = Yc @ u
+        norm = np.linalg.norm(Yc, axis=1) * np.linalg.norm(u)
+        ok = known_item[c]
+        out["als_dot"][a:b] = np.where(ok, dot, np.nan)
+        out["als_cos"][a:b] = np.where(ok & (norm > 0), dot / np.maximum(norm, 1e-12), np.nan)
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_als_{split}.parquet")
+    log(f"extra_als_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("family")
@@ -409,6 +536,12 @@ def main():
         build_matrix()
     elif a.family == "cooc":
         build_cooc(a.split, a.frac)
+    elif a.family == "als_train":
+        train_als()
+    elif a.family == "als":
+        build_als(a.split)
+    elif a.family == "cooc2":
+        build_cooc2(a.split)
     elif a.family == "rel":
         build_rel(a.split)
     elif a.family == "textmat":
