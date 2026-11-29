@@ -10,6 +10,7 @@ Les lignes sont dans l'ordre exact de artifacts/rerank_bis/features_<split>.parq
 from __future__ import annotations
 
 import argparse
+import os
 import time
 
 import duckdb
@@ -525,6 +526,71 @@ def build_als(split):
     log(f"extra_als_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
 
 
+EASE = ["ease_score", "ease_max"]
+
+
+def build_ease(lam=500.0, n_top=20_000, splits=("rank", "valid", "test"), tag=""):
+    """EASE (Steck 2019) sur les n_top morceaux les plus présents dans la RÉFÉRENCE.
+
+    B = −P / diag(P), P = (XᵀX + λI)⁻¹, diagonale nulle. Features : somme et max de B[seed, candidat].
+    """
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsc()
+    pop = np.diff(X.indptr)
+    top = np.sort(np.argpartition(-pop, n_top)[:n_top])
+    Xtop = X[:, top].tocsr()
+    del X
+    G = (Xtop.T @ Xtop).toarray().astype(np.float32)
+    del Xtop
+    G[np.diag_indices_from(G)] += lam
+    P = np.linalg.inv(G)
+    del G
+    B = -P / np.diag(P)[None, :]
+    B[np.diag_indices_from(B)] = 0
+    del P
+    B = B.astype(np.float32)
+    log(f"EASE λ={lam:g}, {n_top:,} morceaux : inversion {time.time() - t0:.0f}s")
+    pos_of = np.full(len(pop), -1, np.int64)
+    pos_of[top] = np.arange(n_top)
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    for split in splits:
+        t1 = time.time()
+        feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+        cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+        pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+        starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+        inputs = load_inputs(split).set_index("playlist_id").loc[pl_ids]
+        lists = [[str(t) for t in s] for s in inputs["tracks"]]
+        flat = pc.index_in(pa.array([t for s in lists for t in s], pa.string()), value_set=universe)
+        flat = flat.to_numpy(zero_copy_only=False)
+        offs = np.cumsum([0] + [len(s) for s in lists])
+        cpos = pos_of[cand]
+        out = {c: np.full(len(cand), np.nan, np.float32) for c in EASE}
+        for i in range(len(pl_ids)):
+            raw = flat[offs[i]:offs[i + 1]]
+            s = (raw[~np.isnan(raw)] if raw.dtype.kind == "f" else raw).astype(np.int64)
+            sp_ = pos_of[s] if len(s) else s
+            sp_ = sp_[sp_ >= 0]
+            if not len(sp_):
+                continue
+            a, b = starts[i], starts[i + 1]
+            cp = cpos[a:b]
+            ok = cp >= 0
+            if not ok.any():
+                continue
+            sub = B[sp_][:, cp[ok]]
+            sc = np.full(b - a, np.nan, np.float32)
+            mx = np.full(b - a, np.nan, np.float32)
+            sc[ok] = sub.sum(0)
+            mx[ok] = sub.max(0)
+            out["ease_score"][a:b] = sc
+            out["ease_max"][a:b] = mx
+        pq.write_table(pa.table({f"{k}{tag}": pa.array(v) for k, v in out.items()}),
+                       OUT / f"extra_ease{tag}_{split}.parquet")
+        log(f"extra_ease{tag}_{split} : {len(cand):,} lignes, {np.isfinite(out['ease_score']).mean():.1%} renseignées "
+            f"({time.time() - t1:.0f}s)")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("family")
@@ -536,6 +602,11 @@ def main():
         build_matrix()
     elif a.family == "cooc":
         build_cooc(a.split, a.frac)
+    elif a.family == "ease":
+        lam = float(a.split or 500)
+        splits = ("rank",) if a.frac < 1 else ("rank", "valid", "test")
+        build_ease(lam, n_top=int(os.environ.get("EASE_N", "20000")), splits=splits,
+                   tag="" if a.frac >= 1 else f"_l{int(lam)}")
     elif a.family == "als_train":
         train_als()
     elif a.family == "als":

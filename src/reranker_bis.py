@@ -38,9 +38,10 @@ from src.config import ARTIFACTS_DIR, K, RRF_K, SCENARIOS, SEED, SUBMISSIONS_DIR
 from src.data_io import ReferencePlaylists, dequantize, load_inputs, parquet_parts
 
 POOL = int(os.environ.get("RERANK_POOL", "1000"))  # taille du pool (expérience : RERANK_POOL=1500)
-OUT = ARTIFACTS_DIR / ("rerank_bis" if POOL == 1000 else f"rerank_bis_p{POOL}")
-UNION = ARTIFACTS_DIR / "rrf"
-SOURCES = ("artist", "cooc", "embeddings", "playlist_knn", "popularity", "title")
+TAG = os.environ.get("RERANK_TAG", "")  # expérience isolée (ex. RERANK_TAG=c7 : 7ᵉ source « cond »)
+OUT = ARTIFACTS_DIR / (("rerank_bis" if POOL == 1000 else f"rerank_bis_p{POOL}") + (f"_{TAG}" if TAG else ""))
+UNION = ARTIFACTS_DIR / ("rrf" if not TAG else f"rrf_{TAG}")
+SOURCES = ("artist", "cooc", "embeddings", "playlist_knn", "popularity", "title") + (("cond",) if TAG == "c7" else ())
 SPLITS = ("rank", "valid", "test")
 NEGATIVES = 300          # négatifs gardés par playlist pour l'entraînement (tous les positifs gardés)
 SCENARIO_CODE = {s: i for i, s in enumerate(SCENARIOS)}

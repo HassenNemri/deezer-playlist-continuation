@@ -29,9 +29,9 @@ import pyarrow.parquet as pq
 
 from src import config
 from src.config import ARTIFACTS_DIR, K, SEED, SUBMISSIONS_DIR
-from src.reranker_bis import NEGATIVES, OUT as BASE, POOL, VERSIONS, _finalize, _top50, log
+from src.reranker_bis import NEGATIVES, OUT as BASE, POOL, TAG, VERSIONS, _finalize, _top50, log
 
-OUT = ARTIFACTS_DIR / ("lab" if POOL == 1000 else f"lab_p{POOL}")
+OUT = ARTIFACTS_DIR / (("lab" if POOL == 1000 else f"lab_p{POOL}") + (f"_{TAG}" if TAG else ""))
 DEV_IDS = ARTIFACTS_DIR / "dev_ids.txt"
 LOCK_IDS = ARTIFACTS_DIR / "lock_ids.txt"
 BEST = OUT / "best.json"

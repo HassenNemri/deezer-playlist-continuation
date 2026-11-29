@@ -35,3 +35,5 @@ lab-ens4_xgb,2026-11-29 09:11,Claude,[dev 4000] Ensemble : ens3 + XGBoost rank:n
 lab-learning-curve,2026-11-29 08:45,Claude,[dev 4000] Courbe d apprentissage modèle unique t100 : 2250 pl. 0.1881 / 4500 pl. 0.1915 / 9000 pl. 0.1932,0.193196,,,,Mesure : chaque doublement rapporte ~2x moins,
 lab-final-check,2026-11-29 09:17,Claude,"[dev 4000] ens3 réentraîné sur tout rank, arbres fixés, sans arrêt anticipé",0.1939,,,,"Neutre : écart IC95 [-0.0013, +0.0001] vs ens3 ; procédure validée",
 lab-final-rank-valid,2026-11-29 09:26,Claude,"ens3 réentraîné sur rank ∪ valid (15000 playlists, arbres x1.15) ; non mesurable sur valid",,,,,Soumission 2026-11-29_0926_final_rank_valid.csv (option),
+lab-ease,2026-11-29 11:05,Claude,"[dev 4000] EASE λ=2000 (choisi sur rank) sur 20 000 morceaux : somme et max de B[seed, candidat] (2 features) (53 features)",0.194898,,,,"REJETÉ : gain dev +0.0004, IC95 [-0.0004, +0.0011]",
+lab-c7,2026-11-29 11:11,Claude,[dev 4000] 7ᵉ source cond (moyenne P(cand|seed) sur tout le catalogue) dans l'union et le RRF du pool ; + rang et score de la source (53 features),0.194237,,,,"REJETÉ : gain dev -0.0003, IC95 [-0.0012, +0.0006]",
