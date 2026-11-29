@@ -71,8 +71,7 @@ python -m src.make_valid            # validation : 5 000 playlists (artifacts/va
 python -m src.make_valid rank       # split d'entraînement du ranker : 10 000 playlists (artifacts/rank_*)
 
 # 2. Génération des candidats : 6 sources × 1000 (valid, test, rank), union + RRF
-python -m src.run_rrf generate
-python -m src.run_rrf pool
+python -m src.run_rrf all          # generate + union valid (evaluate) + union test (submit) + union rank (pool)
 
 # 3. Pool de 1000 candidats et features de base (36)
 python -m src.reranker_bis pool
