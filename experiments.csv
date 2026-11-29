@@ -16,3 +16,6 @@ rrf6-equal,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration equal",0
 rrf6-reduced_popularity,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration reduced_popularity",0.162504,0.180105,0.148038,,Rejetée : moins bien que scenario_strength,
 rrf6-scenario_strength,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration scenario_strength",0.167461,0.187783,0.151108,,Gardée : meilleure version (+0.0216 vs fusion-pop-cooc-tuned) ; soumission submission_rrf.csv,
 rrf6-scenario_dominant,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration scenario_dominant",0.167381,0.188344,0.150617,,Rejetée : moins bien que scenario_strength,
+lgbm-v1,2026-11-29 04:28,Claude,"LightGBM lambdarank, pool RRF top 1000, features A (sources, 16)",0.169598,0.191526,0.152175,,"Rejetée au profit de v2 (+0.0021 vs RRF, IC95 > 0)",
+lgbm-v2,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B (contexte playlist, 24)",0.173737,0.196346,0.155798,,"Rejetée au profit de v3 (+0.0062 vs RRF, IC95 > 0)",
+lgbm-v3,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B + C + D (morceau + couple, 36)",0.180104,0.204111,0.161150,,"Gardée : meilleure version (+0.0126 vs RRF, IC95 [+0.0110, +0.0144]) ; soumission 2026-11-29_0429_lgbm_v3.csv",
