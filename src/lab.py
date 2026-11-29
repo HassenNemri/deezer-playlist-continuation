@@ -29,9 +29,9 @@ import pyarrow.parquet as pq
 
 from src import config
 from src.config import ARTIFACTS_DIR, K, SEED, SUBMISSIONS_DIR
-from src.reranker_bis import NEGATIVES, OUT as BASE, VERSIONS, _finalize, _top50, log
+from src.reranker_bis import NEGATIVES, OUT as BASE, POOL, VERSIONS, _finalize, _top50, log
 
-OUT = ARTIFACTS_DIR / "lab"
+OUT = ARTIFACTS_DIR / ("lab" if POOL == 1000 else f"lab_p{POOL}")
 DEV_IDS = ARTIFACTS_DIR / "dev_ids.txt"
 LOCK_IDS = ARTIFACTS_DIR / "lock_ids.txt"
 BEST = OUT / "best.json"
@@ -99,7 +99,20 @@ def load(split, feats):
 
 
 # ---------------------------------------------------------------- entraînement
-def _rank_split(rank):
+def hold_ndcg(hold, scores):
+    """NDCG@50 moyen sur le pool du holdout de rank (même métrique quel que soit l'objectif)."""
+    w = 1 / np.log2(np.arange(2, K + 2))
+    df = pd.DataFrame({"p": hold["playlist_id"].to_numpy(), "y": hold["label"].to_numpy(), "s": scores})
+    df = df.sort_values(["p", "s"], ascending=[True, False], kind="stable")
+    df["r"] = df.groupby("p", sort=False).cumcount()
+    top = df[df["r"] < K]
+    dcg = (top["y"] * w[top["r"].to_numpy()]).groupby(top["p"]).sum()
+    npos = df.groupby("p")["y"].sum().clip(upper=K).astype(int)
+    idcg = npos.map(lambda m: w[:m].sum())
+    return float((dcg.reindex(idcg.index, fill_value=0) / idcg.where(idcg > 0)).fillna(0).mean())
+
+
+def _rank_split(rank, negatives=NEGATIVES):
     """Découpe 90/10 de rank et négatifs, identiques à reranker_bis.train (même graine, même ordre)."""
     scen = rank.groupby("playlist_id", sort=False)["scenario"].first() if "scenario" in rank else None
     rng = np.random.default_rng(SEED)
@@ -111,18 +124,18 @@ def _rank_split(rank):
     fit, hold = rank[~is_hold], rank[is_hold]
     noise = rng.random(len(fit))
     neg_rank = pd.Series(noise).where(fit["label"].to_numpy() == 0).groupby(fit["playlist_id"].to_numpy()).rank()
-    keep = (fit["label"].to_numpy() == 1) | (neg_rank.to_numpy() <= NEGATIVES)
+    keep = (fit["label"].to_numpy() == 1) | (neg_rank.to_numpy() <= negatives)
     return fit[keep], hold
 
 
-def fit(feats, params=None, rank=None):
+def fit(feats, params=None, rank=None, return_hold=False):
     import lightgbm as lgb
 
     params = {**PARAMS, **(params or {})}
+    negatives = params.pop("negatives", NEGATIVES)
     cols = list(dict.fromkeys([*feats, "scenario"]))
     rank = rank if rank is not None else load("rank", cols)
-    fit_df, hold = _rank_split(rank)
-    del rank
+    fit_df, hold = _rank_split(rank, negatives)
     gc.collect()
     gf = fit_df.groupby("playlist_id", sort=False).size().to_numpy()
     gh = hold.groupby("playlist_id", sort=False).size().to_numpy()
@@ -138,7 +151,27 @@ def fit(feats, params=None, rank=None):
         model.fit(fit_df[feats], fit_df["label"], eval_set=[(hold[feats], hold["label"])],
                   eval_metric="binary_logloss", categorical_feature=cat,
                   callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
-    return model.booster_, int(model.best_iteration_ or params["n_estimators"])
+    it = int(model.best_iteration_ or params["n_estimators"])
+    if return_hold:
+        return model.booster_, it, hold_ndcg(hold, model.booster_.predict(hold[feats], num_iteration=it))
+    return model.booster_, it
+
+
+def tune(configs):
+    """Compare des jeux d'hyperparamètres sur le holdout de rank UNIQUEMENT (valid jamais lu)."""
+    best = json.loads(BEST.read_text(encoding="utf8"))
+    feats = best["feats"]
+    rank = load("rank", list(dict.fromkeys([*feats, "scenario"])))
+    rows = []
+    for name, params in configs.items():
+        t0 = time.time()
+        _, it, h = fit(feats, {**best["params"], **params}, rank=rank, return_hold=True)
+        rows.append({"config": name, "holdout_ndcg@50": h, "arbres": it, "s": round(time.time() - t0)})
+        log(f"tune {name} : holdout NDCG@50 {h:.4f} ({it} arbres, {rows[-1]['s']}s)")
+    t = pd.DataFrame(rows).sort_values("holdout_ndcg@50", ascending=False)
+    print(t.to_string(index=False))
+    t.to_csv(OUT / f"tune_{datetime.now():%H%M}.csv", index=False)
+    return t
 
 
 def predict(booster, df, feats, it):
@@ -302,6 +335,8 @@ def main():
                 feats.append(tok.lstrip("+"))
         params = json.loads(sys.argv[5]) if len(sys.argv) > 5 else best["params"]
         experiment(name, feats, params, description)
+    elif cmd == "tune":
+        tune(json.loads(open(sys.argv[2], encoding="utf8").read()))
     elif cmd == "check":
         check(sys.argv[2].split(","))
     elif cmd == "lock":

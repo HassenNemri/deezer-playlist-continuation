@@ -24,3 +24,6 @@ lab-cooc,2026-11-29 06:57,Claude,"[dev 4000] Co-occurrence candidat × chaque se
 lab-rel,2026-11-29 07:07,Claude,[dev 4000] Rang centile intra-playlist de 6 signaux clés (52 features),0.189293,,,,"REJETÉ : gain dev +0.0001, IC95 [-0.0008, +0.0010]",
 lab-artist_cooc,2026-11-29 07:08,Claude,"[dev 4000] Co-occurrence au niveau artiste (candidat × artistes des seeds, 5 features) (51 features)",0.189444,,,,"REJETÉ : gain dev +0.0002, IC95 [-0.0007, +0.0011]",
 lab-title_feats,2026-11-29 07:13,Claude,"[dev 4000] Fréquence du candidat chez les playlists de référence de même titre (exact + par mot, 5 features) (51 features)",0.192039,,,,"GARDÉ : gain dev +0.0029, IC95 [+0.0016, +0.0040]",
+lab-knn_feats,2026-11-29 07:19,Claude,[dev 4000] Vote des playlists voisines (kNN top 50/200/1000/toutes) pour tous les candidats (5 features) (56 features),0.192898,,,,"REJETÉ : gain dev +0.0009, IC95 [-0.0001, +0.0018]",
+lab-text_match,2026-11-29 07:28,Claude,[dev 4000] Mots du titre de playlist dans artiste / morceau / album du candidat (3 features) (54 features),0.192479,,,,"REJETÉ : gain dev +0.0004, IC95 [-0.0004, +0.0012]",
+lab-trunc100,2026-11-29 07:59,Claude,[dev 4000] Hyperparamètre lambdarank_truncation_level 60->100 (choisi sur holdout rank : 0.2965 vs 0.2934) (51 features),0.193196,,,,"GARDÉ : gain dev +0.0012, IC95 [+0.0004, +0.0019]",

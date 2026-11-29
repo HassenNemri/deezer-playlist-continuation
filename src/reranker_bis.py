@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import time
 from datetime import datetime
 
@@ -36,11 +37,11 @@ from src import config
 from src.config import ARTIFACTS_DIR, K, RRF_K, SCENARIOS, SEED, SUBMISSIONS_DIR, TRACKS_GLOB
 from src.data_io import ReferencePlaylists, dequantize, load_inputs, parquet_parts
 
-OUT = ARTIFACTS_DIR / "rerank_bis"
+POOL = int(os.environ.get("RERANK_POOL", "1000"))  # taille du pool (expérience : RERANK_POOL=1500)
+OUT = ARTIFACTS_DIR / ("rerank_bis" if POOL == 1000 else f"rerank_bis_p{POOL}")
 UNION = ARTIFACTS_DIR / "rrf"
 SOURCES = ("artist", "cooc", "embeddings", "playlist_knn", "popularity", "title")
 SPLITS = ("rank", "valid", "test")
-POOL = 1000
 NEGATIVES = 300          # négatifs gardés par playlist pour l'entraînement (tous les positifs gardés)
 SCENARIO_CODE = {s: i for i, s in enumerate(SCENARIOS)}
 

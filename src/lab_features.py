@@ -272,6 +272,132 @@ def build_title(split):
     log(f"extra_title_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
 
 
+KNN = ["knn50_score", "knn200_score", "knn1000_score", "knn200_frac", "knn_all_score"]
+
+
+def build_knn(split):
+    """Vote des playlists de référence voisines (recouvrement de seeds) pour CHAQUE candidat du pool.
+
+    sim(p) = |p ∩ seeds| / (|p|^0.5 · |seeds|^0.5) ; score_K(c) = Σ_{p ∈ top-K} sim(p) · 1[c ∈ p].
+    """
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsr()
+    Xt = X.T.tocsr()
+    plen = np.diff(X.indptr).astype(np.float64)
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    inputs = load_inputs(split).set_index("playlist_id").loc[pl_ids]
+    seed_lists = [[str(t) for t in s] for s in inputs["tracks"]]
+    flat = pc.index_in(pa.array([t for s in seed_lists for t in s], pa.string()), value_set=universe)
+    flat = flat.to_numpy(zero_copy_only=False)
+    offs = np.cumsum([0] + [len(s) for s in seed_lists])
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in KNN}
+    lookup = np.full(X.shape[1], -1, np.int64)
+    for i in range(len(pl_ids)):
+        a, b = starts[i], starts[i + 1]
+        raw = flat[offs[i]:offs[i + 1]]
+        s = raw[~np.isnan(raw)].astype(np.int64) if raw.dtype.kind == "f" else raw.astype(np.int64)
+        if not len(s):
+            continue
+        hits = Xt[s].indices
+        if not len(hits):
+            continue
+        prow, overlap = np.unique(hits, return_counts=True)
+        sim = overlap / np.sqrt(plen[prow] * len(s))
+        order = np.argsort(-sim, kind="stable")
+        c = cand[a:b]
+        lookup[c] = np.arange(len(c))
+        for K_, name in ((50, "knn50_score"), (200, "knn200_score"), (1000, "knn1000_score"),
+                         (len(order), "knn_all_score")):
+            top = prow[order[:K_]]
+            sub = X[top]
+            w = np.repeat(sim[order[:K_]], np.diff(sub.indptr))
+            pos = lookup[sub.indices]
+            m = pos >= 0
+            score = np.bincount(pos[m], weights=w[m], minlength=len(c))
+            out[name][a:b] = score / max(sim[order[:K_]].sum(), 1e-9)
+            if K_ == 200:
+                out["knn200_frac"][a:b] = np.bincount(pos[m], minlength=len(c)) / len(top)
+        lookup[c] = -1
+        if i % 2000 == 0 and i:
+            log(f"  knn {split} : {i:,}/{len(pl_ids):,} ({time.time() - t0:.0f}s)")
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_knn_{split}.parquet")
+    log(f"extra_knn_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
+TEXT = ["txt_artist", "txt_song", "txt_album"]
+TEXTMAT = OUT / "text_tokens.npz"
+
+
+def build_textmat():
+    """Matrices morceau × mot (nom d'artiste, titre du morceau, titre d'album) des morceaux utiles."""
+    import pickle
+
+    from src.candidates.title import normalize_title
+    from src.config import TRACKS_GLOB
+    from src.data_io import parquet_parts
+
+    t0 = time.time()
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    with duckdb.connect(config={"threads": 4, "memory_limit": "4GB"}) as db:
+        db.read_parquet([str(p) for p in parquet_parts(TRACKS_GLOB)]).project(
+            "song_id, artist_name, song_title, album_title").create_view("cat")
+        db.register("u", pa.table({"song_id": universe}))
+        t = db.sql("""SELECT song_id, min(artist_name) a, min(song_title) s, min(album_title) al
+                      FROM cat SEMI JOIN u USING (song_id) GROUP BY song_id""").to_arrow_table()
+    code = pc.index_in(t["song_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    vocab, mats = {}, {}
+    for field, col in (("artist", "a"), ("song", "s"), ("album", "al")):
+        rows, cols = [], []
+        for r, text in zip(code, t[col].to_pylist()):
+            for w in set(normalize_title(text).split()):
+                rows.append(r)
+                cols.append(vocab.setdefault(w, len(vocab)))
+        mats[field] = (np.asarray(rows, np.int64), np.asarray(cols, np.int64))
+    out = {}
+    for field, (r, c) in mats.items():
+        out[f"{field}_r"], out[f"{field}_c"] = r, c
+    np.savez(TEXTMAT, n_tracks=len(universe), n_vocab=len(vocab), **out)
+    (OUT / "text_vocab.pkl").write_bytes(pickle.dumps(vocab))
+    log(f"mots du catalogue : {len(vocab):,} mots ({time.time() - t0:.0f}s)")
+
+
+def build_text(split):
+    """Part des mots du titre de la playlist présents dans l'artiste / le morceau / l'album du candidat."""
+    import pickle
+
+    from src.candidates.title import normalize_title
+
+    t0 = time.time()
+    z = np.load(TEXTMAT)
+    vocab = pickle.loads((OUT / "text_vocab.pkl").read_bytes())
+    shape = (int(z["n_tracks"]), int(z["n_vocab"]))
+    mats = {f: sp.csr_matrix((np.ones(len(z[f"{f}_r"]), np.float32), (z[f"{f}_r"], z[f"{f}_c"])), shape=shape)
+            for f in ("artist", "song", "album")}
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    titles = load_inputs(split).set_index("playlist_id").loc[pl_ids, "title"].map(normalize_title).to_numpy()
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in TEXT}
+    for i in range(len(pl_ids)):
+        words = set(titles[i].split())
+        if not words:
+            continue
+        a, b = starts[i], starts[i + 1]
+        q = np.zeros(shape[1], np.float32)
+        idx = [vocab[w] for w in words if w in vocab]
+        q[idx] = 1.0
+        for f in ("artist", "song", "album"):
+            out[f"txt_{f}"][a:b] = (mats[f][cand[a:b]] @ q) / len(words)
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_text_{split}.parquet")
+    log(f"extra_text_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("family")
@@ -285,6 +411,12 @@ def main():
         build_cooc(a.split, a.frac)
     elif a.family == "rel":
         build_rel(a.split)
+    elif a.family == "textmat":
+        build_textmat()
+    elif a.family == "text":
+        build_text(a.split)
+    elif a.family == "knn":
+        build_knn(a.split)
     elif a.family == "title":
         build_title(a.split)
     elif a.family == "artist":
