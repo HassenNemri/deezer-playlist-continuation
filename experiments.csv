@@ -18,4 +18,6 @@ rrf6-scenario_strength,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configurat
 rrf6-scenario_dominant,2026-11-29 03:25,Claude,"Fusion RRF 6 sources, configuration scenario_dominant",0.167381,0.188344,0.150617,,Rejetée : moins bien que scenario_strength,
 lgbm-v1,2026-11-29 04:28,Claude,"LightGBM lambdarank, pool RRF top 1000, features A (sources, 16)",0.169598,0.191526,0.152175,,"Rejetée au profit de v2 (+0.0021 vs RRF, IC95 > 0)",
 lgbm-v2,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B (contexte playlist, 24)",0.173737,0.196346,0.155798,,"Rejetée au profit de v3 (+0.0062 vs RRF, IC95 > 0)",
-lgbm-v3,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B + C + D (morceau + couple, 36)",0.180104,0.204111,0.161150,,"Gardée : meilleure version (+0.0126 vs RRF, IC95 [+0.0110, +0.0144]) ; soumission 2026-11-29_0429_lgbm_v3.csv",
+lgbm-v3,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B + C + D (morceau + couple, 36)",0.180104,0.204111,0.161150,0.179,"Gardée : meilleure version (+0.0126 vs RRF, IC95 [+0.0110, +0.0144]) ; soumission 2026-11-29_0429_lgbm_v3.csv",
+lab-v3,2026-11-29 06:47,Claude,[dev 4000] Rejeu de lgbm-v3 sur le banc (36 features),0.179994,,,,Référence du banc (v3 rejoué),
+lab-cooc,2026-11-29 06:57,Claude,"[dev 4000] Co-occurrence candidat × chaque seed (10 features : somme, max, cosinus, dernier seed, pondéré position, lift) (46 features)",0.189206,,,,"GARDÉ : gain dev +0.0092, IC95 [+0.0076, +0.0108]",

@@ -1,0 +1,314 @@
+"""Banc d'expériences du reranker : une modification à la fois, décision sur dev, contrôle sur lock.
+
+    python -m src.lab split                       # découpe valid en dev (4000) / lock (1000)
+    python -m src.lab baseline                    # rejoue v3 (36 features) -> meilleure version initiale
+    python -m src.lab try NAME +feat1,+feat2 -feat3 "description"   # ajoute/retire des features
+    python -m src.lab lock                        # score de la meilleure version sur lock (fin de cycle)
+    python -m src.lab submit TAG                  # soumission test de la meilleure version
+
+Protocole anti-overfitting :
+- les décisions se prennent sur dev uniquement ; lock n'est lu que par la commande `lock` ;
+- un changement est gardé si l'IC95 bootstrap apparié du gain sur dev est entièrement > 0 ;
+- l'entraînement et l'arrêt anticipé n'utilisent que rank (découpe 90/10 identique à reranker_bis).
+Les features supplémentaires sont des fichiers artifacts/lab/extra_<nom>_<split>.parquet alignés
+ligne à ligne sur artifacts/rerank_bis/features_<split>.parquet (même ordre, nombre de lignes vérifié).
+"""
+from __future__ import annotations
+
+import csv
+import gc
+import json
+import sys
+import time
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from src import config
+from src.config import ARTIFACTS_DIR, K, SEED, SUBMISSIONS_DIR
+from src.reranker_bis import NEGATIVES, OUT as BASE, VERSIONS, _finalize, _top50, log
+
+OUT = ARTIFACTS_DIR / "lab"
+DEV_IDS = ARTIFACTS_DIR / "dev_ids.txt"
+LOCK_IDS = ARTIFACTS_DIR / "lock_ids.txt"
+BEST = OUT / "best.json"
+
+PARAMS = dict(objective="lambdarank", n_estimators=3000, learning_rate=0.05, num_leaves=63,
+              min_child_samples=200, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
+              reg_lambda=1.0, lambdarank_truncation_level=K + 10, random_state=SEED, n_jobs=8, verbose=-1)
+
+
+# ---------------------------------------------------------------- dev / lock
+def make_split(lock_size=1000):
+    from src.score import load_valid
+
+    if DEV_IDS.exists() and LOCK_IDS.exists():
+        log("dev/lock déjà créés : on ne les modifie pas")
+        return
+    scen = load_valid().scenario.sort_index()
+    rng = np.random.default_rng(SEED)
+    lock = []
+    for _, ids in scen.groupby(scen):
+        ids = ids.index.to_numpy()
+        lock.extend(rng.choice(ids, round(len(ids) * lock_size / len(scen)), replace=False).tolist())
+    lock = sorted(lock)
+    dev = sorted(set(scen.index) - set(lock))
+    DEV_IDS.write_text("\n".join(dev) + "\n", encoding="utf8")
+    LOCK_IDS.write_text("\n".join(lock) + "\n", encoding="utf8")
+    log(f"dev {len(dev)} / lock {len(lock)} playlists ; lock par scénario : "
+        f"{scen.loc[lock].value_counts().to_dict()}")
+
+
+def ids(path):
+    return [line.strip() for line in path.read_text(encoding="utf8").splitlines() if line.strip()]
+
+
+# ---------------------------------------------------------------- données
+def extra_columns(split):
+    """{feature: fichier} pour les features supplémentaires disponibles sur ce split."""
+    found = {}
+    for path in sorted(OUT.glob(f"extra_*_{split}.parquet")):
+        for name in pq.read_schema(path).names:
+            found[name] = path
+    return found
+
+
+def load(split, feats):
+    base_names = set(pq.read_schema(BASE / f"features_{split}.parquet").names)
+    extras = extra_columns(split)
+    base_feats = [f for f in feats if f in base_names]
+    missing = [f for f in feats if f not in base_names and f not in extras]
+    if missing:
+        raise KeyError(f"features introuvables sur {split} : {missing}")
+    cols = ["playlist_id", "track_id", *base_feats] + (["label"] if split != "test" else [])
+    df = pq.read_table(BASE / f"features_{split}.parquet", columns=cols).to_pandas()
+    by_file = {}
+    for f in feats:
+        if f in extras:
+            by_file.setdefault(extras[f], []).append(f)
+    for path, names in by_file.items():
+        extra = pq.read_table(path, columns=names)
+        if extra.num_rows != len(df):
+            raise RuntimeError(f"{path.name} désaligné ({extra.num_rows} vs {len(df)} lignes)")
+        for name in names:
+            df[name] = extra[name].to_numpy()
+    return df
+
+
+# ---------------------------------------------------------------- entraînement
+def _rank_split(rank):
+    """Découpe 90/10 de rank et négatifs, identiques à reranker_bis.train (même graine, même ordre)."""
+    scen = rank.groupby("playlist_id", sort=False)["scenario"].first() if "scenario" in rank else None
+    rng = np.random.default_rng(SEED)
+    holdout = set()
+    for _, pids in scen.groupby(scen):
+        pids = pids.index.to_numpy()
+        holdout.update(rng.choice(pids, max(1, len(pids) // 10), replace=False).tolist())
+    is_hold = rank["playlist_id"].isin(holdout).to_numpy()
+    fit, hold = rank[~is_hold], rank[is_hold]
+    noise = rng.random(len(fit))
+    neg_rank = pd.Series(noise).where(fit["label"].to_numpy() == 0).groupby(fit["playlist_id"].to_numpy()).rank()
+    keep = (fit["label"].to_numpy() == 1) | (neg_rank.to_numpy() <= NEGATIVES)
+    return fit[keep], hold
+
+
+def fit(feats, params=None, rank=None):
+    import lightgbm as lgb
+
+    params = {**PARAMS, **(params or {})}
+    cols = list(dict.fromkeys([*feats, "scenario"]))
+    rank = rank if rank is not None else load("rank", cols)
+    fit_df, hold = _rank_split(rank)
+    del rank
+    gc.collect()
+    gf = fit_df.groupby("playlist_id", sort=False).size().to_numpy()
+    gh = hold.groupby("playlist_id", sort=False).size().to_numpy()
+    objective = params.get("objective")
+    cat = ["scenario"] if "scenario" in feats else "auto"
+    if objective in ("lambdarank", "rank_xendcg"):
+        model = lgb.LGBMRanker(**params)
+        model.fit(fit_df[feats], fit_df["label"], group=gf, eval_set=[(hold[feats], hold["label"])],
+                  eval_group=[gh], eval_at=[K], categorical_feature=cat,
+                  callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
+    else:  # binaire
+        model = lgb.LGBMClassifier(**params)
+        model.fit(fit_df[feats], fit_df["label"], eval_set=[(hold[feats], hold["label"])],
+                  eval_metric="binary_logloss", categorical_feature=cat,
+                  callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(0)])
+    return model.booster_, int(model.best_iteration_ or params["n_estimators"])
+
+
+def predict(booster, df, feats, it):
+    return booster.predict(df[feats], num_iteration=it)
+
+
+def valid_per_playlist(scores, df):
+    from src.score import load_valid, per_playlist
+    pred = _finalize(_top50(df, scores), "valid")
+    return per_playlist(pred, load_valid())
+
+
+def bootstrap(a, b, n=1000):
+    from src.evaluate import harmonic_mean
+    a, b = a.loc[b.index], b
+    rng = np.random.default_rng(SEED)
+    an, ar, bn, br = (x.to_numpy() for x in (a["ndcg"], a["recall"], b["ndcg"], b["recall"]))
+    idx = rng.integers(0, len(a), size=(n, len(a)))
+    d = [harmonic_mean(an[r].mean(), ar[r].mean()) - harmonic_mean(bn[r].mean(), br[r].mean()) for r in idx]
+    return np.percentile(d, [2.5, 50, 97.5])
+
+
+def summary(pp):
+    from src.evaluate import harmonic_mean
+    rows = {s: harmonic_mean(g["ndcg"].mean(), g["recall"].mean()) for s, g in pp.groupby("scenario")}
+    rows["ALL"] = harmonic_mean(pp["ndcg"].mean(), pp["recall"].mean())
+    order = [s for s in config.SCENARIOS if s in rows] + ["ALL"]
+    return pd.Series(rows)[order]
+
+
+def record(row):
+    path = ARTIFACTS_DIR.parent / "experiments.csv"
+    with open(path, encoding="utf8", newline="") as f:
+        header = next(csv.reader(f))
+    with open(path, "a", encoding="utf8", newline="") as f:
+        csv.writer(f).writerow([row.get(h, "") for h in header])
+
+
+def experiment(name, feats, params=None, description="", keep_rule=True):
+    """Entraîne, mesure sur dev, compare à la meilleure version, met à jour best.json si gain sûr."""
+    t0 = time.time()
+    OUT.mkdir(parents=True, exist_ok=True)
+    dev = ids(DEV_IDS)
+    booster, it = fit(feats, params)
+    valid_df = load("valid", list(dict.fromkeys([*feats])))
+    pp = valid_per_playlist(predict(booster, valid_df, feats, it), valid_df)
+    del valid_df
+    gc.collect()
+    pp_dev = pp.loc[dev]
+    pp_dev.to_parquet(OUT / f"pp_{name}.parquet")  # lock jamais écrit ni affiché ici
+    booster.save_model(str(OUT / f"model_{name}.txt"), num_iteration=it)
+    s = summary(pp_dev)
+    best = json.loads(BEST.read_text(encoding="utf8")) if BEST.exists() else None
+    ci = None
+    if best:
+        best_pp = pd.read_parquet(OUT / f"pp_{best['name']}.parquet")
+        ci = bootstrap(pp_dev, best_pp)
+        bs = summary(best_pp)
+    imp = pd.Series(booster.feature_importance("gain", iteration=it), index=feats)
+    imp = (imp / imp.sum()).sort_values(ascending=False)
+    kept = best is None or (keep_rule and ci[0] > 0)
+    res = {"name": name, "feats": feats, "params": params or {}, "iterations": it, "dev": s.to_dict(),
+           "ci95_vs_best": None if ci is None else ci.tolist(), "best_before": None if not best else best["name"],
+           "kept": bool(kept), "top_importance": imp.head(15).round(4).to_dict(),
+           "new_feature_importance": {f: round(float(imp[f]), 4) for f in feats
+                                      if best and f not in best["feats"]},
+           "seconds": round(time.time() - t0)}
+    (OUT / f"result_{name}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf8")
+    if kept:
+        BEST.write_text(json.dumps({"name": name, "feats": feats, "params": params or {}, "iterations": it},
+                                   indent=2), encoding="utf8")
+    table = pd.DataFrame({"candidat": s, **({"meilleur": bs, "écart": s - bs} if best else {})})
+    with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 160):
+        print(table.to_string())
+    verdict = ("GARDÉ" if kept else "REJETÉ") + ("" if ci is None else
+                                                 f" : gain dev {ci[1]:+.4f}, IC95 [{ci[0]:+.4f}, {ci[2]:+.4f}]")
+    log(f"{name} ({len(feats)} features, {it} arbres, {res['seconds']}s) -> {verdict}")
+    if res["new_feature_importance"]:
+        log(f"importance des nouvelles features : {res['new_feature_importance']}")
+    record({"id": f"lab-{name}", "date_heure": f"{datetime.now():%Y-%m-%d %H:%M}", "auteur": "Claude",
+            "source_ou_changement": f"[dev 4000] {description or name} ({len(feats)} features)",
+            "score_valid": f"{s['ALL']:.6f}",
+            "decision": verdict if best else "Référence du banc (v3 rejoué)"})
+    return res
+
+
+def check(feats, sample=400_000):
+    """Anti-fuite : AUC de chaque feature sur rank vs valid (écart > 0,02 = suspect)."""
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(SEED)
+    rows = {f: {} for f in feats}
+    for split in ("rank", "valid"):
+        df = load(split, feats)
+        df = df.iloc[np.sort(rng.choice(len(df), min(sample, len(df)), replace=False))]
+        y = df["label"].to_numpy()
+        for f in feats:
+            x = df[f].to_numpy(dtype=np.float64)
+            m = np.isfinite(x)
+            rows[f][f"auc_{split}"] = roc_auc_score(y[m], x[m]) if m.sum() > 100 and len(set(y[m])) == 2 else np.nan
+            rows[f][f"rempli_{split}"] = m.mean()
+    t = pd.DataFrame(rows).T
+    t["ecart_auc"] = t["auc_rank"] - t["auc_valid"]
+    t["alerte"] = np.where(t["ecart_auc"].abs() > 0.02, "⚠", "")
+    with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 160):
+        print(t.to_string())
+    return t
+
+
+def lock():
+    best = json.loads(BEST.read_text(encoding="utf8"))
+    booster = __import__("lightgbm").Booster(model_file=str(OUT / f"model_{best['name']}.txt"))
+    df = load("valid", best["feats"])
+    pp = valid_per_playlist(booster.predict(df[best["feats"]]), df)
+    lk, dv = pp.loc[ids(LOCK_IDS)], pp.loc[ids(DEV_IDS)]
+    out = pd.DataFrame({"dev": summary(dv), "lock": summary(lk), "valid (5000)": summary(pp)})
+    with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 160):
+        print(out.to_string())
+    gap = out.loc["ALL", "dev"] - out.loc["ALL", "lock"]
+    log(f"meilleure version {best['name']} : dev {out.loc['ALL','dev']:.4f}, lock {out.loc['ALL','lock']:.4f} "
+        f"(écart {gap:+.4f}{' ⚠ > 0,005' if abs(gap) > 0.005 else ''})")
+    (OUT / f"lock_{best['name']}.json").write_text(out.to_json(indent=2), encoding="utf8")
+
+
+def submit(tag):
+    import lightgbm as lgb
+    from src.data_io import load_inputs
+    from src.evaluate import predictions
+    from src.submit import check_submission, write_submission
+
+    best = json.loads(BEST.read_text(encoding="utf8"))
+    booster = lgb.Booster(model_file=str(OUT / f"model_{best['name']}.txt"))
+    test = load("test", best["feats"])
+    sub = _finalize(_top50(test, booster.predict(test[best["feats"]])), "test")
+    inputs = load_inputs("test")
+    path = SUBMISSIONS_DIR / f"{datetime.now():%Y-%m-%d_%H%M}_{tag}.csv"
+    write_submission(sub, path, inputs, n_playlists=config.N_TEST_PLAYLISTS)
+    check_submission(path, inputs)
+    predictions(path, {pid: (set(t),) for pid, t in inputs[["playlist_id", "tracks"]].itertuples(index=False)})
+    log(f"{path} : {len(sub):,} lignes, check_submission et evaluate.predictions OK (version {best['name']})")
+
+
+def main():
+    cmd = sys.argv[1]
+    if cmd == "split":
+        make_split()
+    elif cmd == "baseline":
+        if BEST.exists():
+            raise SystemExit("best.json existe déjà")
+        experiment("v3", VERSIONS["v3"], description="Rejeu de lgbm-v3 sur le banc")
+    elif cmd == "try":
+        name, change = sys.argv[2], sys.argv[3]
+        description = sys.argv[4] if len(sys.argv) > 4 else name
+        best = json.loads(BEST.read_text(encoding="utf8"))
+        feats = list(best["feats"])
+        for tok in change.split(","):
+            tok = tok.strip()
+            if tok.startswith("-"):
+                feats.remove(tok[1:])
+            elif tok:
+                feats.append(tok.lstrip("+"))
+        params = json.loads(sys.argv[5]) if len(sys.argv) > 5 else best["params"]
+        experiment(name, feats, params, description)
+    elif cmd == "check":
+        check(sys.argv[2].split(","))
+    elif cmd == "lock":
+        lock()
+    elif cmd == "submit":
+        submit(sys.argv[2])
+
+
+if __name__ == "__main__":
+    main()
