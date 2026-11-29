@@ -26,8 +26,10 @@ from src.score import IDCG, WEIGHTS, load_valid, score_by_scenario
 from src.submit import fill_to_50, write_submission, check_submission
 
 
-SOURCES = ("popularity", "artist", "title", "playlist_knn", "embeddings", "als", "cooc")
-SPLITS = ("valid", "test")
+# Version rapide : ALS retiré (coûteux et réglage peu adapté) ; on pourra le rajouter plus tard.
+SOURCES = ("popularity", "artist", "title", "playlist_knn", "embeddings", "cooc")
+# "rank" : playlists d'entraînement du ranker (exclues de la référence comme la validation).
+SPLITS = ("valid", "test", "rank")
 BUDGET = 1000
 WORK = config.ARTIFACTS_DIR / "rrf"
 
@@ -336,19 +338,48 @@ def _submit(inputs, reference):
           f"{len(control_ids)} IDs de contrôle exclus, check_submission et evaluate.predictions OK.", flush=True)
 
 
+def _rank_pool(inputs, reference):
+    """Pool d'entraînement du ranker : union_rank.parquet + mesures par source sur rank.
+
+    Les mesures servent de contrôle anti-fuite : les sources ne voient ni rank ni valid,
+    donc leur recall sur rank doit être proche de celui mesuré sur valid.
+    """
+    from src.config import RANK_INPUTS_PATH, RANK_TARGETS_PATH
+
+    WORK.mkdir(parents=True, exist_ok=True)
+    rank_truth = load_valid(RANK_INPUTS_PATH, RANK_TARGETS_PATH)
+    _, single, upper = _union(inputs, "rank", reference, rank_truth)
+    report = {"reference": reference.signature.decode(), "budget": BUDGET,
+              "individual": single, "union": upper}
+    (WORK / "rank.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf8")
+    for tag in ("individual", "union"):
+        table = pd.DataFrame(report[tag])
+        print(f"rank {tag}", table.sort_values(["scenario", "method"]).to_string(index=False), sep="\n", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=("generate", "evaluate", "submit", "all"), default="all")
+    parser.add_argument("mode", nargs="?", choices=("generate", "evaluate", "submit", "pool", "all"),
+                        default="all")
     parser.add_argument("--source", choices=SOURCES, action="append")
     args = parser.parse_args()
     reference = ReferencePlaylists()
     inputs = {split: load_inputs(split) for split in SPLITS}
+    ids = [set(frame["playlist_id"]) for frame in inputs.values()]
+    if any(a & b for i, a in enumerate(ids) for b in ids[i + 1:]):
+        raise ValueError("Les splits valid, test et rank doivent être disjoints.")
+    if not (ids[0] | ids[2]) <= reference.excluded:
+        raise ValueError("Les playlists valid et rank doivent être exclues de la référence.")
+    print(f"référence : {len(reference.excluded):,} playlists exclues ; "
+          + ", ".join(f"{s} {len(f):,}" for s, f in inputs.items()), flush=True)
     if args.mode in ("generate", "all"):
         _generate_candidates(args.source or SOURCES, inputs, reference)
     if args.mode in ("evaluate", "all"):
         _evaluate(inputs["valid"], reference)
     if args.mode in ("submit", "all"):
         _submit(inputs["test"], reference)
+    if args.mode in ("pool", "all"):
+        _rank_pool(inputs["rank"], reference)
 
 
 if __name__ == "__main__":

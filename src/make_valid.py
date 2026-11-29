@@ -113,5 +113,77 @@ def build(n_valid: int = N_VALID, seed: int = SEED) -> None:
           f"({time.time() - t0:.1f}s)")
 
 
+def make_rank_set(n_rank: int | None = None, seed: int | None = None) -> None:
+    """Split "rank" pour entraîner le ranker : mêmes 6 scénarios, mêmes proportions
+    (plus grand reste) et même règle d'exclusion des playlists trop courtes que la
+    validation, mais tiré parmi les playlists de train HORS validation (seed 2027).
+
+    Écrit artifacts/rank_inputs.jsonl, rank_targets.jsonl, rank_ids.txt, puis
+    excluded_ids.txt = valid_ids ∪ rank_ids. La validation n'est pas modifiée.
+    """
+    from src.config import (EXCLUDED_IDS_PATH, N_RANK, RANK_IDS_PATH, RANK_INPUTS_PATH,
+                            RANK_SEED, RANK_TARGETS_PATH)
+    from src.data_io import load_valid_ids
+
+    n_rank = N_RANK if n_rank is None else n_rank
+    seed = RANK_SEED if seed is None else seed
+    t0 = time.time()
+    valid_ids = load_valid_ids()
+    con = duckdb.connect()
+    src = f"read_parquet('{TRAIN_GLOB.as_posix()}')"
+    meta = con.execute(
+        f"SELECT playlist_id, len(list_distinct(tracks)) AS n_unique FROM {src} ORDER BY playlist_id"
+    ).fetchnumpy()
+    pids, n_unique = meta["playlist_id"].astype(str), meta["n_unique"]
+    allowed = np.array([pid not in valid_ids for pid in pids])
+    pids, n_unique = pids[allowed], n_unique[allowed]
+    print(f"{len(pids):,} playlists de train hors validation ({time.time() - t0:.1f}s)")
+
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(pids))
+    quotas = scenario_quotas(n_rank)
+    slots = np.array([s for s, q in quotas.items() for _ in range(q)])
+    rng.shuffle(slots)
+
+    selected, skipped, pos = [], 0, 0
+    for scenario in slots:
+        need = SCENARIOS[scenario][1]
+        while n_unique[order[pos]] <= need:  # aucun morceau caché possible -> écartée
+            pos, skipped = pos + 1, skipped + 1
+        selected.append((pids[order[pos]], scenario))
+        pos += 1
+    print(f"{len(selected):,} playlists retenues, {skipped:,} écartées (pas assez de morceaux)")
+
+    con.register("sel", pa.table({"playlist_id": [p for p, _ in selected]}))
+    rows = con.execute(
+        f"SELECT p.playlist_id, p.title, p.tracks FROM {src} p JOIN sel USING (playlist_id)"
+    ).fetchall()
+    by_id = {str(pid): (title, tracks) for pid, title, tracks in rows}
+    assert len(by_id) == len(selected) and not (set(by_id) & valid_ids)
+
+    with open(RANK_INPUTS_PATH, "w", encoding="utf-8", newline="\n") as fi, \
+         open(RANK_TARGETS_PATH, "w", encoding="utf-8", newline="\n") as ft, \
+         open(RANK_IDS_PATH, "w", encoding="utf-8", newline="\n") as fids:
+        for pid, scenario in selected:
+            title, tracks = by_id[pid]
+            seeds, hidden = split(tracks, scenario, rng)
+            title = (title or "") if SCENARIOS[scenario][0] else ""
+            assert hidden and scenario_of(title, len(seeds)) == scenario
+            fi.write(json.dumps({"playlist_id": pid, "title": title, "tracks": seeds,
+                                 "scenario": scenario}, ensure_ascii=False) + "\n")
+            ft.write(json.dumps({"playlist_id": pid, "groundtruth": hidden}, ensure_ascii=False) + "\n")
+            fids.write(pid + "\n")
+    excluded = sorted(valid_ids | set(by_id))
+    with open(EXCLUDED_IDS_PATH, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(pid + "\n" for pid in excluded)
+
+    counts = {s: int((slots == s).sum()) for s in quotas}
+    print("Effectifs par scénario :", counts)
+    print(f"Écrit {RANK_INPUTS_PATH.name}, {RANK_TARGETS_PATH.name}, {RANK_IDS_PATH.name}, "
+          f"{EXCLUDED_IDS_PATH.name} ({len(excluded):,} ids) ({time.time() - t0:.1f}s)")
+
+
 if __name__ == "__main__":
-    build()
+    import sys
+
+    make_rank_set() if sys.argv[1:] == ["rank"] else build()

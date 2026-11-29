@@ -20,6 +20,15 @@ N_CANDIDATES = 500      # taille du pool de candidats avant ranking
 N_TEST_PLAYLISTS = 7000
 N_VALID = 5000          # playlists d'entraînement mises de côté pour la validation
 
+# Split "rank" : playlists d'entraînement du ranker, disjointes de la validation.
+# Elles sont exclues du corpus de référence comme la validation (excluded_ids = valid ∪ rank).
+N_RANK = 10_000
+RANK_SEED = 2027
+RANK_IDS_PATH = ARTIFACTS_DIR / "rank_ids.txt"
+RANK_INPUTS_PATH = ARTIFACTS_DIR / "rank_inputs.jsonl"
+RANK_TARGETS_PATH = ARTIFACTS_DIR / "rank_targets.jsonl"
+EXCLUDED_IDS_PATH = ARTIFACTS_DIR / "excluded_ids.txt"
+
 # Les 6 scénarios du test : nom -> (titre fourni ?, nombre de seeds, sélection des seeds).
 # Un scénario est identifié sans ambiguïté par (titre non vide, nombre de seeds).
 SCENARIOS = {

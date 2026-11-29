@@ -104,6 +104,19 @@ def load_valid_ids(path: str | Path | None = None) -> set[str]:
         return {line.strip() for line in f if line.strip()}
 
 
+def load_excluded_ids() -> set[str]:
+    """Ids à exclure de TOUTE construction de source : validation ∪ rank (règle 1).
+
+    Lit artifacts/excluded_ids.txt s'il existe, et y ajoute toujours valid_ids et rank_ids.
+    """
+    excluded = load_valid_ids()
+    for name in ("rank_ids.txt", "excluded_ids.txt"):
+        path = ARTIFACTS_DIR / name
+        if path.is_file():
+            excluded.update(load_valid_ids(path))
+    return excluded
+
+
 def parquet_parts(pattern: Path) -> list[Path]:
     paths = sorted(pattern.parent.glob(pattern.name))
     if not paths and pattern.parent.parent.name == "playlists":
@@ -117,15 +130,14 @@ def parquet_parts(pattern: Path) -> list[Path]:
 class ReferencePlaylists:
     """Le train après les exclusions communes, avec un échantillon optionnel par ID."""
 
-    def __init__(self, fraction: float = 1.0, *, train_glob: Path = TRAIN_GLOB):
+    def __init__(self, fraction: float = 1.0, *, train_glob: Path = TRAIN_GLOB,
+                 exclude_ids: Iterable[str] = ()):
         if not 0 < fraction <= 1:
             raise ValueError("La fraction de référence doit appartenir à ]0, 1].")
         self.paths = tuple(parquet_parts(train_glob))
-        excluded = load_valid_ids()
-        for name in ("rank_ids.txt", "excluded_ids.txt"):
-            path = ARTIFACTS_DIR / name
-            if path.is_file():
-                excluded.update(load_valid_ids(path))
+        # Exclusions communes (valid ∪ rank) + exclusions supplémentaires éventuelles.
+        excluded = load_excluded_ids()
+        excluded.update(map(str, exclude_ids))
         self.excluded = frozenset(excluded)
         self.fraction = fraction
 
@@ -200,6 +212,13 @@ def load_inputs(split: str) -> pd.DataFrame:
         ids = df["playlist_id"].astype(str)
         if not ids.is_unique or set(ids) != load_valid_ids():
             raise ValueError("valid_inputs.jsonl et valid_ids.txt doivent représenter le même split.")
+    elif split == "rank":
+        from src.config import RANK_IDS_PATH, RANK_INPUTS_PATH
+        with open(RANK_INPUTS_PATH, encoding="utf-8") as f:
+            df = pd.DataFrame([json.loads(line) for line in f if line.strip()])
+        ids = df["playlist_id"].astype(str)
+        if not ids.is_unique or set(ids) != load_valid_ids(RANK_IDS_PATH):
+            raise ValueError("rank_inputs.jsonl et rank_ids.txt doivent représenter le même split.")
     elif split == "test":
         with duckdb.connect() as connection:
             df = connection.read_parquet([str(path) for path in parquet_parts(TEST_GLOB)]).project(
