@@ -34,7 +34,8 @@ MAX_SEEDS = 25  # nombre maximal de morceaux fournis par playlist dans le test
 
 
 def top_tracks(n: int = N_CANDIDATES + MAX_SEEDS, refresh: bool = False, *,
-               reference: ReferencePlaylists | None = None) -> pd.DataFrame:
+               reference: ReferencePlaylists | None = None,
+               cache_path: Path = POPULAR_TRACKS_PATH) -> pd.DataFrame:
     """Les n morceaux les plus fréquents du train hors validation : DataFrame[track_id, count].
 
     Le cache identifie les fichiers de référence et l'ensemble des exclusions.
@@ -43,8 +44,8 @@ def top_tracks(n: int = N_CANDIDATES + MAX_SEEDS, refresh: bool = False, *,
     key = reference.signature
     limit = max(n, 1000)
     # Lire la signature et les données depuis le même fichier ouvert.
-    if not refresh and POPULAR_TRACKS_PATH.is_file():
-        with pq.ParquetFile(POPULAR_TRACKS_PATH) as cached:
+    if not refresh and cache_path.is_file():
+        with pq.ParquetFile(cache_path) as cached:
             metadata = cached.metadata.metadata or {}
             if metadata.get(b"reference") == key and n <= int(metadata.get(b"limit", b"0")):
                 return cached.read().slice(0, n).to_pandas()
@@ -60,15 +61,15 @@ def top_tracks(n: int = N_CANDIDATES + MAX_SEEDS, refresh: bool = False, *,
             LIMIT ?
         """, [limit]).df()
     pop["track_id"] = pop["track_id"].astype(str)
-    POPULAR_TRACKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.Table.from_pandas(pop, preserve_index=False).replace_schema_metadata(
         {b"reference": key, b"limit": str(limit).encode()}
     )
-    with NamedTemporaryFile(dir=POPULAR_TRACKS_PATH.parent, delete=False) as stream:
+    with NamedTemporaryFile(dir=cache_path.parent, delete=False) as stream:
         temporary = Path(stream.name)
     try:
         pq.write_table(table, temporary)
-        temporary.replace(POPULAR_TRACKS_PATH)
+        temporary.replace(cache_path)
     finally:
         temporary.unlink(missing_ok=True)
     return pop.head(n).reset_index(drop=True)

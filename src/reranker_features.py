@@ -410,9 +410,10 @@ RANK_COLS = ("collab_profile", "cooc_norm", "cooc_wsum", "title_rate", "tok_rate
 
 def build_features(playlists: pl.DataFrame, candidates: pl.DataFrame, cat: Catalog,
                    stats: TrainStats, truth: pl.DataFrame | None = None,
-                   decay: float = 0.9, verbose: int = 1000) -> pl.DataFrame:
+                   decay: float = 0.9, verbose: int = 1000, lyrics=None) -> pl.DataFrame:
     """playlists : playlist_id, title, tracks (seeds)  |  candidates : playlist_id, song_id, [extras]
 
+    lyrics accepte un LyricsFeatures chargé pour le découpage d’apprentissage courant.
     Les colonnes extras des candidats (ex. rank_collab, score_cooc, src_title...) sont recopiées
     telles quelles : ce sont souvent de très bonnes features.
     """
@@ -424,6 +425,7 @@ def build_features(playlists: pl.DataFrame, candidates: pl.DataFrame, cat: Catal
     )
     groups = {k[0]: g for k, g in cands.group_by("playlist_id", maintain_order=True)}
     seeds_all = cat.encode(playlists["tracks"])
+    visible_ids = playlists["tracks"].to_list() if lyrics is not None else None
     titles = _norm_titles(playlists["title"]) if "title" in playlists.columns else [""] * playlists.height
     truth_map = (
         {p: set(t) for p, t in zip(truth["playlist_id"], truth["truth"])} if truth is not None else None
@@ -440,6 +442,8 @@ def build_features(playlists: pl.DataFrame, candidates: pl.DataFrame, cat: Catal
         w = decay ** (ns - 1 - np.arange(ns)) if ns else np.zeros(0)
         w = (w / w.sum()).astype(np.float32) if ns else w
         f: dict[str, np.ndarray] = {}
+        if lyrics is not None:
+            f.update(lyrics.features(visible_ids[i] or [], g["song_id"].to_list()))
 
         # --- couple : embeddings
         e, coh_c = _emb_block(cat.collab, cat.has_collab, seeds, cand, w, "collab")
