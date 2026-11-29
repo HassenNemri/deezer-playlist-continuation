@@ -178,6 +178,28 @@ def predict(booster, df, feats, it):
     return booster.predict(df[feats], num_iteration=it)
 
 
+def members_of(params):
+    """Un modèle = liste de membres (jeux d'hyperparamètres) ; un seul membre par défaut."""
+    params = dict(params or {})
+    members = params.pop("members", None)
+    return [{**params, **m} for m in members] if members else [params]
+
+
+def combine(df, scores_list):
+    """Moyenne des rangs centiles intra-playlist des membres (robuste aux échelles de score)."""
+    if len(scores_list) == 1:
+        return scores_list[0]
+    g = df["playlist_id"].to_numpy()
+    ranks = [pd.Series(s).groupby(g).rank(pct=True).to_numpy() for s in scores_list]
+    return np.mean(ranks, axis=0)
+
+
+def model_scores(name, n_members, df, feats):
+    import lightgbm as lgb
+    files = [OUT / f"model_{name}.txt"] if n_members == 1 else [OUT / f"model_{name}_{k}.txt" for k in range(n_members)]
+    return combine(df, [lgb.Booster(model_file=str(f)).predict(df[feats]) for f in files])
+
+
 def valid_per_playlist(scores, df):
     from src.score import load_valid, per_playlist
     pred = _finalize(_top50(df, scores), "valid")
@@ -215,14 +237,20 @@ def experiment(name, feats, params=None, description="", keep_rule=True):
     t0 = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
     dev = ids(DEV_IDS)
-    booster, it = fit(feats, params)
+    members = members_of(params)
+    rank = load("rank", list(dict.fromkeys([*feats, "scenario"])))
+    fitted = [fit(feats, m, rank=rank) for m in members]
+    del rank
+    gc.collect()
     valid_df = load("valid", list(dict.fromkeys([*feats])))
-    pp = valid_per_playlist(predict(booster, valid_df, feats, it), valid_df)
+    pp = valid_per_playlist(combine(valid_df, [predict(b, valid_df, feats, i) for b, i in fitted]), valid_df)
     del valid_df
     gc.collect()
     pp_dev = pp.loc[dev]
     pp_dev.to_parquet(OUT / f"pp_{name}.parquet")  # lock jamais écrit ni affiché ici
-    booster.save_model(str(OUT / f"model_{name}.txt"), num_iteration=it)
+    for k, (b, i) in enumerate(fitted):
+        b.save_model(str(OUT / (f"model_{name}.txt" if len(fitted) == 1 else f"model_{name}_{k}.txt")), num_iteration=i)
+    booster, it = fitted[0]
     s = summary(pp_dev)
     best = json.loads(BEST.read_text(encoding="utf8")) if BEST.exists() else None
     ci = None
@@ -241,7 +269,8 @@ def experiment(name, feats, params=None, description="", keep_rule=True):
            "seconds": round(time.time() - t0)}
     (OUT / f"result_{name}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf8")
     if kept:
-        BEST.write_text(json.dumps({"name": name, "feats": feats, "params": params or {}, "iterations": it},
+        BEST.write_text(json.dumps({"name": name, "feats": feats, "params": params or {}, "iterations": it,
+                                    "n_members": len(fitted)},
                                    indent=2), encoding="utf8")
     table = pd.DataFrame({"candidat": s, **({"meilleur": bs, "écart": s - bs} if best else {})})
     with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 160):
@@ -283,9 +312,8 @@ def check(feats, sample=400_000):
 
 def lock():
     best = json.loads(BEST.read_text(encoding="utf8"))
-    booster = __import__("lightgbm").Booster(model_file=str(OUT / f"model_{best['name']}.txt"))
     df = load("valid", best["feats"])
-    pp = valid_per_playlist(booster.predict(df[best["feats"]]), df)
+    pp = valid_per_playlist(model_scores(best["name"], best.get("n_members", 1), df, best["feats"]), df)
     lk, dv = pp.loc[ids(LOCK_IDS)], pp.loc[ids(DEV_IDS)]
     out = pd.DataFrame({"dev": summary(dv), "lock": summary(lk), "valid (5000)": summary(pp)})
     with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 160):
@@ -303,9 +331,8 @@ def submit(tag):
     from src.submit import check_submission, write_submission
 
     best = json.loads(BEST.read_text(encoding="utf8"))
-    booster = lgb.Booster(model_file=str(OUT / f"model_{best['name']}.txt"))
     test = load("test", best["feats"])
-    sub = _finalize(_top50(test, booster.predict(test[best["feats"]])), "test")
+    sub = _finalize(_top50(test, model_scores(best["name"], best.get("n_members", 1), test, best["feats"])), "test")
     inputs = load_inputs("test")
     path = SUBMISSIONS_DIR / f"{datetime.now():%Y-%m-%d_%H%M}_{tag}.csv"
     write_submission(sub, path, inputs, n_playlists=config.N_TEST_PLAYLISTS)

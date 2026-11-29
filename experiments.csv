@@ -27,3 +27,5 @@ lab-title_feats,2026-11-29 07:13,Claude,"[dev 4000] Fréquence du candidat chez 
 lab-knn_feats,2026-11-29 07:19,Claude,[dev 4000] Vote des playlists voisines (kNN top 50/200/1000/toutes) pour tous les candidats (5 features) (56 features),0.192898,,,,"REJETÉ : gain dev +0.0009, IC95 [-0.0001, +0.0018]",
 lab-text_match,2026-11-29 07:28,Claude,[dev 4000] Mots du titre de playlist dans artiste / morceau / album du candidat (3 features) (54 features),0.192479,,,,"REJETÉ : gain dev +0.0004, IC95 [-0.0004, +0.0012]",
 lab-trunc100,2026-11-29 07:59,Claude,[dev 4000] Hyperparamètre lambdarank_truncation_level 60->100 (choisi sur holdout rank : 0.2965 vs 0.2934) (51 features),0.193196,,,,"GARDÉ : gain dev +0.0012, IC95 [+0.0004, +0.0019]",
+lab-pool1500,2026-11-29 08:06,Claude,[dev 4000] Pool 1000 -> 1500 candidats par playlist (mêmes features et hyperparamètres) (51 features),0.193164,,,,"REJETÉ : gain dev -0.0000, IC95 [-0.0010, +0.0009]",
+lab-ens3,2026-11-29 08:13,Claude,"[dev 4000] Moyenne de rangs de 3 modèles (lambdarank t100, xendcg, lambdarank t100 colsample 0.5 graine 7) (51 features)",0.194527,,,,"GARDÉ : gain dev +0.0013, IC95 [+0.0007, +0.0020]",
