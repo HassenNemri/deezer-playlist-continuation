@@ -25,6 +25,7 @@ from src.lab import OUT
 from src.reranker_bis import OUT as BASE, check_reference, log
 
 MATRIX = OUT / "ref_matrix.npz"
+TITLES = OUT / "ref_titles.parquet"
 
 
 def build_matrix():
@@ -35,9 +36,12 @@ def build_matrix():
     rows, cols, n_pl = [], [], 0
     with duckdb.connect(config={"threads": 4, "memory_limit": "4GB"}) as db:
         reference.register(db)
-        rel = db.sql("SELECT list_distinct(tracks) AS t FROM reference_playlists")
+        # Titre lu dans la MÊME requête : les lignes de la matrice et les titres restent alignés.
+        rel = db.sql("SELECT list_distinct(tracks) AS t, coalesce(title, '') AS title FROM reference_playlists")
+        titles = []
         for batch in rel.fetch_record_batch(100_000):
             lists = batch.column(0)
+            titles.append(batch.column(1))
             parent = pc.list_parent_indices(lists).to_numpy()
             codes = pc.index_in(pc.list_flatten(lists), value_set=universe).to_numpy(zero_copy_only=False)
             ok = ~np.isnan(codes) if codes.dtype.kind == "f" else np.ones(len(codes), bool)
@@ -51,6 +55,7 @@ def build_matrix():
     X = sp.csr_matrix((np.ones(len(rows), np.float32), (rows, cols)), shape=(n_pl, len(universe)))
     X.sum_duplicates()
     sp.save_npz(MATRIX, X, compressed=False)
+    pq.write_table(pa.table({"title": pa.concat_arrays(titles)}), TITLES)
     log(f"matrice de référence : {n_pl:,} playlists × {len(universe):,} morceaux, {X.nnz:,} présences "
         f"({time.time() - t0:.0f}s)")
 
@@ -127,6 +132,146 @@ def build_cooc(split, frac=1.0):
     log(f"extra_cooc_{split} : {len(cand):,} lignes ({elapsed:.0f}s)")
 
 
+REL_BASE = ["co_cond_mean", "co_cos_mean", "co_cos_last", "collab_cos_mean", "ref_pop", "co_cond_max"]
+
+
+def build_rel(split):
+    """Rang centile du candidat dans SA playlist pour quelques signaux clés (1 = le plus fort)."""
+    from src.lab import load
+
+    t0 = time.time()
+    df = load(split, REL_BASE)
+    g = df.groupby("playlist_id", sort=False)
+    out = {f"rel_{f}": g[f].rank(pct=True, method="average").to_numpy(np.float32) for f in REL_BASE}
+    pq.write_table(pa.table(out), OUT / f"extra_rel_{split}.parquet")
+    log(f"extra_rel_{split} : {len(df):,} lignes ({time.time() - t0:.0f}s)")
+
+
+ARTIST = ["art_cond_mean", "art_cond_max", "art_cos_mean", "art_cos_last", "art_frac"]
+
+
+def build_artist(split):
+    """Co-occurrence ARTISTE du candidat × artistes des seeds, sur les playlists de référence."""
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsr()
+    tracks = pq.read_table(BASE / "tracks.parquet", columns=["track_id", "artist_code"])
+    art = tracks["artist_code"].to_numpy().astype(np.int64)
+    n_art = int(art.max()) + 1
+    known = art >= 0
+    T2A = sp.csr_matrix((np.ones(known.sum(), np.float32), (np.flatnonzero(known), art[known])),
+                        shape=(X.shape[1], n_art))
+    A = (X @ T2A).tocsr()
+    A.data[:] = 1.0                       # playlist × artiste binaire
+    At = A.T.tocsr()
+    del X
+    pop = np.diff(At.indptr).astype(np.float64)
+    universe = tracks["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    inputs = load_inputs(split).set_index("playlist_id").loc[pl_ids]
+    seed_lists = [[str(t) for t in s] for s in inputs["tracks"]]
+    flat = pc.index_in(pa.array([t for s in seed_lists for t in s], pa.string()), value_set=universe)
+    flat = flat.to_numpy(zero_copy_only=False)
+    offs = np.cumsum([0] + [len(s) for s in seed_lists])
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in ARTIST}
+    lookup = np.full(n_art, -1, np.int64)
+    for i in range(len(pl_ids)):
+        a, b = starts[i], starts[i + 1]
+        raw = flat[offs[i]:offs[i + 1]]
+        s = raw[~np.isnan(raw)].astype(np.int64) if raw.dtype.kind == "f" else raw.astype(np.int64)
+        sa = art[s] if len(s) else s
+        sa = sa[sa >= 0]
+        sa = sa[pop[sa] > 0] if len(sa) else sa
+        if not len(sa):
+            continue
+        ca = art[cand[a:b]]
+        ua, inv = np.unique(np.where(ca >= 0, ca, n_art), return_inverse=True)
+        valid_u = ua < n_art
+        R = (At[sa] @ A).tocsr()         # |S| × artistes
+        lookup[ua[valid_u]] = np.arange(valid_u.sum())
+        rr = np.repeat(np.arange(len(sa)), np.diff(R.indptr))
+        pos = lookup[R.indices]
+        m = pos >= 0
+        M = np.zeros((len(sa), valid_u.sum() + 1), np.float64)
+        M[rr[m], pos[m]] = R.data[m]
+        lookup[ua[valid_u]] = -1
+        pu = np.r_[pop[ua[valid_u]], 1.0][None, :]
+        ps = pop[sa][:, None]
+        cond = M / ps
+        cos = M / np.sqrt(np.maximum(pu, 1) * ps)
+        col = np.where(valid_u[inv], np.cumsum(valid_u)[inv] - 1, valid_u.sum())
+        sel = lambda v: np.where(valid_u[inv], v[col], np.nan)  # noqa: E731
+        out["art_cond_mean"][a:b] = sel(cond.mean(0))
+        out["art_cond_max"][a:b] = sel(cond.max(0))
+        out["art_cos_mean"][a:b] = sel(cos.mean(0))
+        out["art_cos_last"][a:b] = sel(cos[-1])
+        out["art_frac"][a:b] = sel((M > 0).mean(0))
+        if i % 2000 == 0 and i:
+            log(f"  artist {split} : {i:,}/{len(pl_ids):,} ({time.time() - t0:.0f}s)")
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_artist_{split}.parquet")
+    log(f"extra_artist_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
+TITLE = ["tit_exact_frac", "tit_exact_cnt", "tit_exact_n", "tit_tok_frac_mean", "tit_tok_frac_max"]
+MAX_TOKEN_DF = 100_000
+
+
+def build_title(split):
+    """Fréquence du candidat parmi les playlists de référence de même titre (exact, puis par mot)."""
+    from src.candidates.title import normalize_title
+
+    t0 = time.time()
+    X = sp.load_npz(MATRIX).tocsr()
+    ref_titles = [normalize_title(t) for t in pq.read_table(TITLES)["title"].to_pylist()]
+    if len(ref_titles) != X.shape[0]:
+        raise RuntimeError("titres et matrice désalignés")
+    exact = pd.Series(np.arange(len(ref_titles))).groupby(pd.Series(ref_titles)).apply(np.asarray).to_dict()
+    exact.pop("", None)
+    tok = pd.DataFrame({"row": np.arange(len(ref_titles)), "tok": [t.split() for t in ref_titles]}).explode("tok")
+    tok = tok.dropna().drop_duplicates()
+    by_tok = tok.groupby("tok")["row"].apply(lambda r: np.asarray(r, np.int64)).to_dict()
+    log(f"titres : {len(exact):,} titres exacts, {len(by_tok):,} mots ({time.time() - t0:.0f}s)")
+    universe = pq.read_table(BASE / "tracks.parquet", columns=["track_id"])["track_id"].combine_chunks()
+    feats = pq.read_table(BASE / f"features_{split}.parquet", columns=["playlist_id", "track_id"])
+    cand = pc.index_in(feats["track_id"], value_set=universe).to_numpy(zero_copy_only=False).astype(np.int64)
+    pl, pl_ids = pd.factorize(feats["playlist_id"].to_numpy(zero_copy_only=False))
+    starts = np.r_[0, np.flatnonzero(np.diff(pl)) + 1, len(pl)]
+    titles = load_inputs(split).set_index("playlist_id").loc[pl_ids, "title"].map(normalize_title).to_numpy()
+    out = {c: np.full(len(cand), np.nan, np.float32) for c in TITLE}
+    lookup = np.full(X.shape[1], -1, np.int64)
+
+    def counts(rows, c):
+        pos = lookup[X[rows].indices]
+        return np.bincount(pos[pos >= 0], minlength=len(c)).astype(np.float64)
+
+    for i in range(len(pl_ids)):
+        title = titles[i]
+        if not title:
+            continue
+        a, b = starts[i], starts[i + 1]
+        c = cand[a:b]
+        lookup[c] = np.arange(len(c))
+        rows = exact.get(title)
+        if rows is not None:
+            n = counts(rows, c)
+            out["tit_exact_cnt"][a:b] = np.log1p(n)
+            out["tit_exact_frac"][a:b] = n / len(rows)
+            out["tit_exact_n"][a:b] = np.log1p(len(rows))
+        fr = [counts(by_tok[t], c) / len(by_tok[t]) for t in set(title.split())
+              if t in by_tok and len(by_tok[t]) <= MAX_TOKEN_DF]
+        if fr:
+            fr = np.vstack(fr)
+            out["tit_tok_frac_mean"][a:b] = fr.mean(0)
+            out["tit_tok_frac_max"][a:b] = fr.max(0)
+        lookup[c] = -1
+        if i % 2000 == 0 and i:
+            log(f"  title {split} : {i:,}/{len(pl_ids):,} ({time.time() - t0:.0f}s)")
+    pq.write_table(pa.table({k: pa.array(v) for k, v in out.items()}), OUT / f"extra_title_{split}.parquet")
+    log(f"extra_title_{split} : {len(cand):,} lignes ({time.time() - t0:.0f}s)")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("family")
@@ -138,6 +283,12 @@ def main():
         build_matrix()
     elif a.family == "cooc":
         build_cooc(a.split, a.frac)
+    elif a.family == "rel":
+        build_rel(a.split)
+    elif a.family == "title":
+        build_title(a.split)
+    elif a.family == "artist":
+        build_artist(a.split)
 
 
 if __name__ == "__main__":

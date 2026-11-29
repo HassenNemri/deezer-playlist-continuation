@@ -21,3 +21,6 @@ lgbm-v2,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B (contexte p
 lgbm-v3,2026-11-29 04:28,Claude,"LightGBM lambdarank, features A + B + C + D (morceau + couple, 36)",0.180104,0.204111,0.161150,0.179,"Gardée : meilleure version (+0.0126 vs RRF, IC95 [+0.0110, +0.0144]) ; soumission 2026-11-29_0429_lgbm_v3.csv",
 lab-v3,2026-11-29 06:47,Claude,[dev 4000] Rejeu de lgbm-v3 sur le banc (36 features),0.179994,,,,Référence du banc (v3 rejoué),
 lab-cooc,2026-11-29 06:57,Claude,"[dev 4000] Co-occurrence candidat × chaque seed (10 features : somme, max, cosinus, dernier seed, pondéré position, lift) (46 features)",0.189206,,,,"GARDÉ : gain dev +0.0092, IC95 [+0.0076, +0.0108]",
+lab-rel,2026-11-29 07:07,Claude,[dev 4000] Rang centile intra-playlist de 6 signaux clés (52 features),0.189293,,,,"REJETÉ : gain dev +0.0001, IC95 [-0.0008, +0.0010]",
+lab-artist_cooc,2026-11-29 07:08,Claude,"[dev 4000] Co-occurrence au niveau artiste (candidat × artistes des seeds, 5 features) (51 features)",0.189444,,,,"REJETÉ : gain dev +0.0002, IC95 [-0.0007, +0.0011]",
+lab-title_feats,2026-11-29 07:13,Claude,"[dev 4000] Fréquence du candidat chez les playlists de référence de même titre (exact + par mot, 5 features) (51 features)",0.192039,,,,"GARDÉ : gain dev +0.0029, IC95 [+0.0016, +0.0040]",
