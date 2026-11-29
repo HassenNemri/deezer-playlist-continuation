@@ -37,3 +37,4 @@ lab-final-check,2026-11-29 09:17,Claude,"[dev 4000] ens3 réentraîné sur tout 
 lab-final-rank-valid,2026-11-29 09:26,Claude,"ens3 réentraîné sur rank ∪ valid (15000 playlists, arbres x1.15) ; non mesurable sur valid",,,,,Soumission 2026-11-29_0926_final_rank_valid.csv (option),
 lab-ease,2026-11-29 11:05,Claude,"[dev 4000] EASE λ=2000 (choisi sur rank) sur 20 000 morceaux : somme et max de B[seed, candidat] (2 features) (53 features)",0.194898,,,,"REJETÉ : gain dev +0.0004, IC95 [-0.0004, +0.0011]",
 lab-c7,2026-11-29 11:11,Claude,[dev 4000] 7ᵉ source cond (moyenne P(cand|seed) sur tout le catalogue) dans l'union et le RRF du pool ; + rang et score de la source (53 features),0.194237,,,,"REJETÉ : gain dev -0.0003, IC95 [-0.0012, +0.0006]",
+lab-ens5,2026-11-29 11:21,Claude,[dev 4000] Ensemble de 5 membres : ens3 + lambdarank graine 11 colsample 0.7 + xendcg graine 13 colsample 0.5 (51 features),0.194318,,,,"REJETÉ : gain dev -0.0002, IC95 [-0.0007, +0.0003]",
