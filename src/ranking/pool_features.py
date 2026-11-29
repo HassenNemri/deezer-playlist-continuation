@@ -1,12 +1,12 @@
 """Reranker-bis : pool de candidats + features + LightGBM LambdaRank, sans fuite.
 
 Pipeline (depuis la racine du repo) :
-    python -m src.reranker_bis pool        # 1 000 meilleurs candidats RRF (poids égaux) par playlist
-    python -m src.reranker_bis tracks      # table des morceaux : popularité, artiste, album, embeddings
-    python -m src.reranker_bis features    # features A (sources) B (playlist) C (morceau) D (couple)
-    python -m src.reranker_bis check       # contrôle anti-fuite : distribution rank vs valid
-    python -m src.reranker_bis train       # LightGBM v1 / v2 / v3, évaluation sur valid vs RRF
-    python -m src.reranker_bis submit      # meilleure version -> submissions/<date>_lgbm.csv
+    python -m src.ranking.pool_features pool        # 1 000 meilleurs candidats RRF (poids égaux) par playlist
+    python -m src.ranking.pool_features tracks      # table des morceaux : popularité, artiste, album, embeddings
+    python -m src.ranking.pool_features features    # features A (sources) B (playlist) C (morceau) D (couple)
+    python -m src.ranking.pool_features check       # contrôle anti-fuite : distribution rank vs valid
+    python -m src.ranking.pool_features train       # LightGBM v1 / v2 / v3, évaluation sur valid vs RRF
+    python -m src.ranking.pool_features submit      # meilleure version -> submissions/<date>_lgbm.csv
 
 Règles anti-fuite appliquées dans le code :
 1. Toutes les statistiques (popularité, artistes) viennent de ReferencePlaylists(), qui exclut
@@ -454,7 +454,7 @@ def _bootstrap(a, b, n=1000):
 
 def _rrf_reference():
     """Prédictions RRF retenues par la campagne (0,1675), pour la comparaison appariée."""
-    from src import run_rrf
+    from src.candidates import generate as run_rrf
     from src.candidates.popularity import top_tracks
 
     report = json.loads((UNION / "validation.json").read_text(encoding="utf8"))

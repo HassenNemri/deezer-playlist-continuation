@@ -1,9 +1,9 @@
 """Fusion des sources de candidats par Reciprocal Rank Fusion (RRF) pondérée par scénario.
 
 Usage (depuis la racine du repo) :
-    python -m src.fuse            # valid : écrit artifacts/fusion_valid.csv et affiche le score
-    python -m src.fuse test       # test  : écrit submissions/fusion_test.csv (check_submission)
-    python -m src.fuse tune       # tune_weights sur la validation (à partir de 2 sources)
+    python -m src.candidates.fuse            # valid : écrit artifacts/fusion_valid.csv et affiche le score
+    python -m src.candidates.fuse test       # test  : écrit submissions/fusion_test.csv (check_submission)
+    python -m src.candidates.fuse tune       # tune_weights sur la validation (à partir de 2 sources)
 
 Étapes :
 1. Lecture de artifacts/candidates/<source>_<split>.parquet [playlist_id, track_id, score].

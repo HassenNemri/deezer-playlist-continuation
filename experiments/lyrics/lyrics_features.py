@@ -10,7 +10,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from sklearn.preprocessing import normalize
 
-from src.lyrics_lexicons import LANG_WORDS, THEMES, MOODS, THEME_BANK, MOOD_BANK, NEG
+from experiments.lyrics.lyrics_lexicons import LANG_WORDS, THEMES, MOODS, THEME_BANK, MOOD_BANK, NEG
 
 LANGS = list(LANG_WORDS)
 WORD = re.compile(r"[^\W\d_]+")

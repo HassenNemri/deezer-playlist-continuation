@@ -82,7 +82,7 @@ def run(size, *, three_features=False):
     from threadpoolctl import threadpool_limits
 
     from src.evaluate import harmonic_mean
-    from src.ranker_level2_features import EXTRA, MINIMAL, THREE, build_matrix
+    from legacy.ranker_level2_features import EXTRA, MINIMAL, THREE, build_matrix
     from src.score import load_valid, per_playlist, score_by_scenario
 
     training, targets, official = prepare(size)

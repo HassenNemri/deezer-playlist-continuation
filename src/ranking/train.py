@@ -1,10 +1,11 @@
 """Banc d'expériences du reranker : une modification à la fois, décision sur dev, contrôle sur lock.
 
-    python -m src.lab split                       # découpe valid en dev (4000) / lock (1000)
-    python -m src.lab baseline                    # rejoue v3 (36 features) -> meilleure version initiale
-    python -m src.lab try NAME +feat1,+feat2 -feat3 "description"   # ajoute/retire des features
-    python -m src.lab lock                        # score de la meilleure version sur lock (fin de cycle)
-    python -m src.lab submit TAG                  # soumission test de la meilleure version
+    python -m src.ranking.train split                       # découpe valid en dev (4000) / lock (1000)
+    python -m src.ranking.train baseline                    # rejoue v3 (36 features) -> meilleure version initiale
+    python -m src.ranking.train try NAME +feat1,+feat2 -feat3 "description"   # ajoute/retire des features
+    python -m src.ranking.train run configs/final_ens3.json   # rejoue la configuration finale figée
+    python -m src.ranking.train lock                        # score de la meilleure version sur lock (fin de cycle)
+    python -m src.ranking.train submit TAG                  # soumission test de la meilleure version
 
 Protocole anti-overfitting :
 - les décisions se prennent sur dev uniquement ; lock n'est lu que par la commande `lock` ;
@@ -29,7 +30,7 @@ import pyarrow.parquet as pq
 
 from src import config
 from src.config import ARTIFACTS_DIR, K, SEED, SUBMISSIONS_DIR
-from src.reranker_bis import NEGATIVES, OUT as BASE, POOL, TAG, VERSIONS, _finalize, _top50, log
+from src.ranking.pool_features import NEGATIVES, OUT as BASE, POOL, TAG, VERSIONS, _finalize, _top50, log
 
 OUT = ARTIFACTS_DIR / (("lab" if POOL == 1000 else f"lab_p{POOL}") + (f"_{TAG}" if TAG else ""))
 DEV_IDS = ARTIFACTS_DIR / "dev_ids.txt"

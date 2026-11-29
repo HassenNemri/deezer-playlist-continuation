@@ -9,8 +9,8 @@ from threadpoolctl import threadpool_limits
 
 from src import config
 from src.evaluate import WEIGHTS, evaluation_data, harmonic_mean, local_rows
-from src.lyrics_experiment import CACHE, prepare
-from src.lyrics_features import LyricsFeatures
+from experiments.lyrics.lyrics_experiment import CACHE, prepare
+from experiments.lyrics.lyrics_features import LyricsFeatures
 
 BONUS = (0., .025, .05, .1, .2)
 TIRAGES = 5000
@@ -101,7 +101,7 @@ def main():
     ) as db:
         pop, version = prepare(db, inputs, visibles)
         if version != (CACHE / "version.txt").read_text():
-            raise ValueError("Cache incompatible. Relancer python -m src.lyrics_experiment.")
+            raise ValueError("Cache incompatible. Relancer python -m experiments.lyrics.lyrics_experiment.")
         mesures = collecter(db, visibles, cibles, pop, LyricsFeatures(CACHE / "morceaux.parquet"), rng)
 
     fit, test = [np.stack([mesures[pid][0] for pid in lot]) for lot in (reglage, verification)]

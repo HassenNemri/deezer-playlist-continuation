@@ -10,7 +10,7 @@ import pyarrow as pa
 
 from src import config
 from src.data_io import parquet_parts
-from src.reranker_features import _dequantize, _emb_block, norm_title
+from legacy.reranker_features import _dequantize, _emb_block, norm_title
 
 MINIMAL = ("rrf", "rank_rrf", "rank_cooc", "score_cooc", "rank_popularity",
            "score_popularity", "scenario")

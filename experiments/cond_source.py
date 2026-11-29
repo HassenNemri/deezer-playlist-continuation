@@ -20,8 +20,8 @@ import pyarrow.parquet as pq
 import scipy.sparse as sp
 from joblib import Parallel, delayed
 
-from src.lab import OUT
-from src.reranker_bis import OUT as BASE, log
+from src.ranking.train import OUT
+from src.ranking.pool_features import OUT as BASE, log
 
 _CACHE = {}
 

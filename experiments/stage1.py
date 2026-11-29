@@ -1,8 +1,8 @@
 """Premier étage appris : choisir les 1000 candidats du pool parmi l'union à 7 sources.
 
-    RERANK_TAG=s1 python -m src.stage1 feats    # features légères sur TOUTE l'union (rank, valid, test)
-    RERANK_TAG=s1 python -m src.stage1 train    # LightGBM binaire, validation croisée 3 plis sur rank
-    RERANK_TAG=s1 python -m src.stage1 pool     # top 1000 par playlist -> artifacts/rerank_bis_s1/pool_*.parquet
+    RERANK_TAG=s1 python -m experiments.stage1 feats    # features légères sur TOUTE l'union (rank, valid, test)
+    RERANK_TAG=s1 python -m experiments.stage1 train    # LightGBM binaire, validation croisée 3 plis sur rank
+    RERANK_TAG=s1 python -m experiments.stage1 pool     # top 1000 par playlist -> artifacts/rerank_bis_s1/pool_*.parquet
 
 Anti-fuite : les playlists rank sont notées HORS PLI (modèle qui ne les a pas vues) ; valid et test
 sont notés par la moyenne des 3 modèles entraînés sur rank. Les statistiques (popularité) viennent de
@@ -23,7 +23,7 @@ import pyarrow.parquet as pq
 
 from src.config import K, RRF_K, SCENARIOS, SEED
 from src.data_io import ReferencePlaylists, load_inputs
-from src.reranker_bis import OUT, POOL, SOURCES, UNION, log
+from src.ranking.pool_features import OUT, POOL, SOURCES, UNION, log
 
 S1 = OUT / "stage1"
 FEATS = [f"{s}_{x}" for s in SOURCES for x in ("rank", "score_rel")] + [
@@ -189,7 +189,7 @@ def train():
 def build_pool():
     import lightgbm as lgb
 
-    from src.reranker_bis import FEATURES_A
+    from src.ranking.pool_features import FEATURES_A
     models = [lgb.Booster(model_file=str(S1 / f"model_{k}.txt")) for k in range(3)]
     oof = np.load(S1 / "oof_rank.npy")
     for split in ("rank", "valid", "test"):

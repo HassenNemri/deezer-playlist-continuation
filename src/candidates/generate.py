@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 
 from src import config
 from src.data_io import ReferencePlaylists, load_inputs, parquet_parts
-from src.fuse import add_ranks
+from src.candidates.fuse import add_ranks
 from src.evaluate import K, harmonic_mean, identifier, predictions
 from src.score import IDCG, WEIGHTS, load_valid, score_by_scenario
 from src.submit import fill_to_50, write_submission, check_submission

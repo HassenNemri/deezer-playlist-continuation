@@ -1,4 +1,4 @@
-﻿"""python -m src.lyrics_experiment : construit le cache des morceaux utiles et évalue la fusion."""
+﻿"""python -m experiments.lyrics.lyrics_experiment : construit le cache des morceaux utiles et évalue la fusion."""
 import hashlib
 import inspect
 import json
@@ -19,7 +19,7 @@ from threadpoolctl import threadpool_limits
 
 from src import config
 from src.evaluate import evaluation_data, local_rows, WEIGHTS
-from src.lyrics_features import analyse, matrix, LyricsFeatures, LANGS, THEMES, MOODS
+from experiments.lyrics.lyrics_features import analyse, matrix, LyricsFeatures, LANGS, THEMES, MOODS
 
 CACHE=config.ARTIFACTS_DIR/'lyrics_text'
 REPORT=config.ROOT/'reports'/'paroles_features.md'
@@ -264,8 +264,8 @@ def report(db,results,inputs,version):
     aggregate=scores.loc['Ensemble']
     parts.extend(['## Résultat et utilisation',
         f"Sur {len(results)} playlists, la variation avec tous les signaux est de {aggregate['Recall paroles']-aggregate['Recall initial']:+.6f} en Recall@50 et {aggregate['NDCG paroles']-aggregate['NDCG initial']:+.6f} en NDCG@50. Ces écarts concernent ce bonus fixe et ce découpage, sans mesure indépendante sur le test.",
-        'Depuis la racine, exécuter `python -m src.lyrics_experiment`. La commande crée le cache dans `artifacts/lyrics_text/` puis réutilise les caractéristiques au lancement suivant si les données, le découpage et la méthode sont identiques. Le fichier `morceaux.parquet` contient les vecteurs, les indices lexicaux explicatifs, les indicateurs de qualité et les groupes. Les dimensions des vecteurs suivent LANGS, THEMES et MOODS dans `src/lyrics_lexicons.py`. Les identifiants hors de ce cache reçoivent un vecteur neutre.',
-        'Dans le reranker, construire `lyrics = LyricsFeatures(CACHE / "morceaux.parquet")` depuis `src.lyrics_features` avec le chemin du cache du découpage approprié, puis passer `lyrics=lyrics` à `build_features`. Pour un nouveau holdout, réajuster les méthodes apprises sur son propre apprentissage.'])
+        'Depuis la racine, exécuter `python -m experiments.lyrics.lyrics_experiment`. La commande crée le cache dans `artifacts/lyrics_text/` puis réutilise les caractéristiques au lancement suivant si les données, le découpage et la méthode sont identiques. Le fichier `morceaux.parquet` contient les vecteurs, les indices lexicaux explicatifs, les indicateurs de qualité et les groupes. Les dimensions des vecteurs suivent LANGS, THEMES et MOODS dans `src/lyrics_lexicons.py`. Les identifiants hors de ce cache reçoivent un vecteur neutre.',
+        'Dans le reranker, construire `lyrics = LyricsFeatures(CACHE / "morceaux.parquet")` depuis `experiments.lyrics.lyrics_features` avec le chemin du cache du découpage approprié, puis passer `lyrics=lyrics` à `build_features`. Pour un nouveau holdout, réajuster les méthodes apprises sur son propre apprentissage.'])
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text('\n\n'.join(parts)+'\n',encoding='utf8')
     print(scores.to_string())

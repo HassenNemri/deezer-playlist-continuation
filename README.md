@@ -1,31 +1,79 @@
-# Data Challenge Deezer — complétion de playlists
+# Data Challenge Deezer — complétion automatique de playlists
 
-## Objectif
+Pour chacune des **7 000 playlists de test** (un titre et/ou quelques morceaux visibles), proposer
+**50 morceaux classés**. Score = moyenne harmonique de **NDCG@50** et **Recall@50**.
+Les playlists suivent 6 scénarios de masquage : titre seul, titre + 1 morceau, 5 ou 10 premiers
+morceaux sans titre, titre + 10 premiers, titre + 25 morceaux au hasard.
 
-Pour chacune des 7000 playlists de test (titre + morceaux fournis), proposer 50 morceaux classés.
-Score = moyenne harmonique de **NDCG@50** et **Recall@50**. Les playlists de test suivent 6 scénarios de masquage (proportions dans `src/config.py`).
+**Résultat final : 0,1944 en validation** (5 000 playlists), contre 0,011 pour la popularité seule.
+Sur la première version du reranker, la validation et le leaderboard concordaient à 0,001 près
+(0,1801 contre 0,179).
 
-## Structure
+## La pipeline en un coup d'œil
 
 ```
-dataset/        données brutes (non versionnées)
-artifacts/      matrices, candidats, modèles intermédiaires, valid_ids.txt (non versionnés)
-submissions/    CSV de soumission (non versionnés)
-notebooks/      un notebook par personne, préfixé par ses initiales
-src/
-  config.py       chemins, SEED, K, N_CANDIDATES, proportions des scénarios
-  data_io.py      lecture Parquet (DuckDB/PyArrow), ids en str, déquantification des embeddings
-  evaluate.py     copie officielle — NE JAMAIS MODIFIER
-  make_valid.py   création du jeu de validation
-  score.py        scoreur rapide, score par scénario, recall@N des candidats
-  candidates/     sources : popularity, cooc, embeddings, title, item2vec, rp3beta
-  fuse.py         union des sources
-  ranker.py       LightGBM LambdaRank
-  postprocess.py  règles par scénario, complétion à 50
-  submit.py       écriture du CSV + check_submission + fill_to_50
-experiments.csv journal des expériences
-CLAUDE.md       règles de l'équipe
+ train (1 M playlists)
+   │  splits sans fuite : valid (5 000) · rank (10 000) · référence = train − valid − rank
+   ▼
+ 1. CANDIDATS  ── 6 sources × 1 000 morceaux par playlist ─────────────── src/candidates/
+      popularity · artist · title · playlist_knn · embeddings · cooc
+      union (~4 100 candidats/playlist, recall 0,52) + fusion RRF
+   ▼
+ 2. POOL       ── 1 000 meilleurs candidats RRF par playlist (recall 0,40) ── src/ranking/pool_features.py
+   ▼
+ 3. FEATURES   ── 51 features par couple (playlist, candidat) ─────────── src/ranking/*features.py
+      sources (16) · playlist (8) · morceau (6) · morceau↔playlist (6)
+      co-occurrence avec chaque seed (10) · fréquence chez les playlists de même titre (5)
+   ▼
+ 4. RERANKER   ── ensemble de 3 LightGBM (lambdarank, xendcg, autre graine), moyenne de rangs
+      entraîné sur rank · décisions sur dev · contrôle sur lock ──── src/ranking/train.py
+   ▼
+ 5. SOUMISSION ── top 50 par playlist → check_submission → CSV ────────── src/ranking/train.py submit
 ```
+
+## Progression du score (validation)
+
+| Étape | Score | Gain |
+|---|---|---|
+| Popularité seule | 0,011 | — |
+| Fusion popularité + co-occurrence | 0,146 | +0,135 |
+| Fusion RRF des 6 sources | 0,168 | +0,022 |
+| Reranker LightGBM, 36 features | 0,180 | +0,013 |
+| + co-occurrence par seed (10 features) | 0,189 | +0,009 |
+| + features de titre (5) | 0,192 | +0,003 |
+| + réglage `truncation_level` et ensemble de 3 modèles | **0,1945** | +0,0025 |
+
+Le détail de la démarche (garde-fous anti-fuite, expériences gardées et rejetées, leçons) se trouve
+dans **[docs/methodologie.md](docs/methodologie.md)**.
+
+## Organisation du repo
+
+```
+src/                         pipeline finale
+  config.py                  constantes (SEED, K, scénarios, chemins)
+  data_io.py                 lecture Parquet (DuckDB/PyArrow), référence filtrée sans valid ni rank
+  make_valid.py              splits valid et rank (mêmes proportions de scénarios que le test)
+  evaluate.py                scoreur OFFICIEL (ne jamais modifier)
+  score.py                   score par scénario, recall@N des candidats
+  submit.py                  écriture et contrôle du CSV
+  candidates/                les 6 sources, fuse.py, generate.py (génération + union + RRF)
+  ranking/
+    pool_features.py         pool de 1 000, table des morceaux, 36 features de base
+    extra_features.py        co-occurrence par seed et features de titre
+    train.py                 banc dev/lock (IC95 bootstrap), entraînement, contrôle lock, soumission
+configs/final_ens3.json      configuration figée du modèle final (features + hyperparamètres)
+experiments/                 pistes testées et rejetées, avec leur code
+  rejected_features.py       rangs relatifs, artiste, kNN, texte, variantes cooc, ALS, EASE
+  stage1.py                  premier étage appris pour choisir le pool
+  cond_source.py, build_cond_union.py   7ᵉ source « cooc conditionnelle »
+  lyrics/                    expériences sur les paroles
+legacy/                      premières itérations, non utilisées par la pipeline finale
+notebooks/                   EDA et baselines (un notebook par personne)
+reports/                     figures de l'EDA, note sur les paroles
+experiments.csv              journal de TOUTES les expériences (score, IC95, décision)
+```
+
+`dataset/`, `artifacts/` et `submissions/` ne sont pas versionnés.
 
 ## Installation
 
@@ -33,71 +81,45 @@ CLAUDE.md       règles de l'équipe
 py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-python -m ipykernel install --user --name deezer --display-name "Deezer (.venv)"
+python download-datasets.py        # données dans dataset/
 ```
 
-Placer les fichiers du challenge dans `dataset/` et remplacer `src/evaluate.py` par la copie officielle.
+## Reproduire la soumission finale
 
-## Étapes (à lancer depuis la racine du repo)
-
-1. **Validation** : `python -m src.make_valid` → `artifacts/valid_ids.txt` + inputs/vérité de validation.
-2. **Candidats** : chaque `src/candidates/<source>.py` expose `generate(inputs, k)` ; d'abord sur un échantillon de 5 à 20 %, puis complet. Sorties dans `artifacts/`.
-3. **Évaluation d'une source** : `src.score` (recall@500 et score@50 par scénario) → ligne dans `experiments.csv`.
-4. **Fusion** : `src.fuse` assemble les candidats (≤ 500 par playlist).
-5. **Ranking** : `src.ranker` entraîne LightGBM LambdaRank et produit le top 50.
-6. **Post-traitement** : `src.postprocess` (règles par scénario, `fill_to_50`).
-7. **Soumission** : `src.submit.write_submission(...)` écrit le CSV dans `submissions/` et lance `check_submission`.
-
-## Journal des expériences
-
-Une ligne par essai dans `experiments.csv` :
-`id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision`.
-Une modification à la fois, toujours comparée à la meilleure version précédente.
-
-## Reproduire la soumission finale (`cycle1_ens3`, valid 0,1944)
-
-Pipeline : 6 sources de candidats → union + RRF → pool de 1000 candidats/playlist → 51 features
-→ ensemble de 3 LightGBM (moyenne de rangs) → top 50 → CSV. Sans fuite : toutes les statistiques
-viennent du train privé des playlists de validation (5 000) et d'entraînement du ranker (`rank`, 10 000).
-
-Depuis la racine du repo, avec l'environnement Python 3.12 (`pip install -r requirements.txt`) :
+Depuis la racine du repo (environ 2 h sur 8 cœurs / 16 Go ; la génération des candidats est l'étape la plus longue) :
 
 ```bash
-# 0. Données (dans dataset/)
-python download-datasets.py
+# 1. Splits sans fuite
+python -m src.make_valid                      # valid : 5 000 playlists
+python -m src.make_valid rank                 # rank : 10 000 playlists pour entraîner le reranker
 
-# 1. Prétraitement : splits sans fuite
-python -m src.make_valid            # validation : 5 000 playlists (artifacts/valid_*)
-python -m src.make_valid rank       # split d'entraînement du ranker : 10 000 playlists (artifacts/rank_*)
+# 2. Candidats : 6 sources × 1 000, union + RRF (valid, test, rank)
+python -m src.candidates.generate all
 
-# 2. Génération des candidats : 6 sources × 1000 (valid, test, rank), union + RRF
-python -m src.run_rrf all          # generate + union valid (evaluate) + union test (submit) + union rank (pool)
+# 3. Pool de 1 000 et features de base
+python -m src.ranking.pool_features pool
+python -m src.ranking.pool_features tracks
+python -m src.ranking.pool_features features
 
-# 3. Pool de 1000 candidats et features de base (36)
-python -m src.reranker_bis pool
-python -m src.reranker_bis tracks
-python -m src.reranker_bis features
+# 4. Features supplémentaires
+python -m src.ranking.train split             # valid -> dev (4 001) / lock (999)
+python -m src.ranking.extra_features matrix
+for s in rank valid test; do
+  python -m src.ranking.extra_features cooc $s
+  python -m src.ranking.extra_features title $s
+done
 
-# 4. Features supplémentaires (co-occurrence par seed, titre)
-python -m src.lab split             # valid -> dev (4 001) / lock (999)
-python -m src.lab_features matrix
-for s in rank valid test; do python -m src.lab_features cooc $s; python -m src.lab_features title $s; done
+# 5. Entraînement de l'ensemble final, mesure sur dev puis contrôle sur lock
+python -m src.ranking.train run configs/final_ens3.json
+python -m src.ranking.train lock
 
-# 5. Entraînement (ensemble de 3 LightGBM, configuration figée) et mesure sur dev
-python -m src.lab run configs/final_ens3.json
-python -m src.lab lock              # contrôle sur lock
-
-# 6. CSV de soumission (check_submission inclus)
-python -m src.lab submit cycle1_ens3   # -> submissions/<date>_cycle1_ens3.csv
+# 6. Soumission (check_submission inclus)
+python -m src.ranking.train submit final      # -> submissions/<date>_final.csv
 ```
 
-Durée totale : environ 2 h sur 8 cœurs / 16 Go (la génération des candidats est l'étape la plus longue).
+Pour tester une nouvelle idée : `python -m src.ranking.train check f1,f2` (contrôle anti-fuite), puis
+`python -m src.ranking.train try NOM "+f1,+f2" "description"` (gardée seulement si l'IC95 du gain sur dev est > 0).
 
-### Fichiers clés
-- `src/run_rrf.py` : génération des 6 sources, union, fusion RRF.
-- `src/reranker_bis.py` : pool, table des morceaux, features de base (familles A–D).
-- `src/lab_features.py` : features supplémentaires (co-occurrence par seed, titre, et variantes testées).
-- `src/lab.py` : banc d'expériences (dev/lock, IC95 bootstrap), entraînement, soumission.
-- `src/stage1.py`, `src/diag_cond_source.py`, `src/build_cond_union.py` : pistes testées et rejetées
-  (premier étage appris, 7ᵉ source) — voir `experiments.csv`.
-- `experiments.csv` : journal de toutes les expériences (gardées / rejetées, avec IC95).
+## Équipe
+
+hasse · Yassine Khaldoun · samyhrf-91 · Line Hasanat. Les auteurs de chaque fichier sont dans l'historique git.

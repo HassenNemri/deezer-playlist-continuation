@@ -12,8 +12,8 @@ from threadpoolctl import threadpool_limits
 
 from src import config
 from src.evaluate import WEIGHTS, evaluation_data, harmonic_mean, local_rows
-from src.lyrics_experiment import CACHE, analyse, documents_lsa, prepare
-from src.lyrics_language_ablation import decouper, intervalle
+from experiments.lyrics.lyrics_experiment import CACHE, analyse, documents_lsa, prepare
+from experiments.lyrics.lyrics_language_ablation import decouper, intervalle
 
 POIDS_SOURCE = (0., .025, .05, .1, .2, .4, 1.)
 BONUS_RANG = (0., .02, .04, .08, .16)

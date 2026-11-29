@@ -15,8 +15,8 @@ Modes
   candidates : exporte 500 candidats par playlist pour le reranker.
 
 Exemples
-  python -m src.baseline_embeddings validate --data-dir dataset
-  python -m src.baseline_embeddings submit --data-dir dataset --out submission.csv
+  python -m legacy.baseline_embeddings validate --data-dir dataset
+  python -m legacy.baseline_embeddings submit --data-dir dataset --out submission.csv
 
 Dépendances : pip install numpy pandas pyarrow faiss-cpu
 """

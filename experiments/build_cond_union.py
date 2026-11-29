@@ -1,6 +1,6 @@
 """7ᵉ source « cond » (moyenne sur les seeds de P(candidat | seed)) + union à 7 sources isolée.
 
-    python -m src.build_cond_union      # candidats cond_{split}_1000 puis artifacts/rrf_c7/union_{split}
+    python -m experiments.build_cond_union      # candidats cond_{split}_1000 puis artifacts/rrf_c7/union_{split}
 """
 import time
 
@@ -11,8 +11,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.config import ARTIFACTS_DIR
-from src.diag_cond_source import generate
-from src.reranker_bis import log
+from experiments.cond_source import generate
+from src.ranking.pool_features import log
 
 OUT = ARTIFACTS_DIR / "rrf_c7"
 
