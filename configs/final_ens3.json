@@ -1,0 +1,71 @@
+{
+  "name": "ens3",
+  "feats": [
+    "artist_rank",
+    "artist_score_rel",
+    "cooc_rank",
+    "cooc_score_rel",
+    "embeddings_rank",
+    "embeddings_score_rel",
+    "playlist_knn_rank",
+    "playlist_knn_score_rel",
+    "popularity_rank",
+    "popularity_score_rel",
+    "title_rank",
+    "title_score_rel",
+    "n_sources",
+    "best_rank",
+    "rrf_equal",
+    "pool_pos",
+    "scenario",
+    "n_seeds",
+    "has_title",
+    "title_tokens",
+    "n_seeds_known",
+    "seed_artist_div",
+    "seed_cohesion",
+    "seed_pop_mean",
+    "ref_pop",
+    "catalog_pop",
+    "artist_size",
+    "album_size",
+    "artist_ref_pop",
+    "has_collab",
+    "collab_cos_mean",
+    "collab_cos_max",
+    "collab_cos_last",
+    "same_artist_frac",
+    "same_album_frac",
+    "pop_gap",
+    "co_raw_sum",
+    "co_raw_max",
+    "co_cos_mean",
+    "co_cos_max",
+    "co_cos_last",
+    "co_cos_posw",
+    "co_frac",
+    "co_cond_mean",
+    "co_cond_max",
+    "co_lift_max",
+    "tit_exact_frac",
+    "tit_exact_cnt",
+    "tit_exact_n",
+    "tit_tok_frac_mean",
+    "tit_tok_frac_max"
+  ],
+  "params": {
+    "lambdarank_truncation_level": 100,
+    "members": [
+      {},
+      {
+        "objective": "rank_xendcg"
+      },
+      {
+        "colsample_bytree": 0.5,
+        "random_state": 7
+      }
+    ]
+  },
+  "iterations": 366,
+  "n_members": 3
+}

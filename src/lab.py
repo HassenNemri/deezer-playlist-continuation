@@ -474,6 +474,11 @@ def main():
         experiment(name, feats, params, description)
     elif cmd == "tune":
         tune(json.loads(open(sys.argv[2], encoding="utf8").read()))
+    elif cmd == "run":  # rejoue une configuration figée (ex. configs/final_ens3.json) et en fait la meilleure version
+        cfg = json.loads(open(sys.argv[2], encoding="utf8").read())
+        if BEST.exists():
+            BEST.unlink()
+        experiment(cfg["name"], cfg["feats"], cfg["params"], description=f"Configuration figée {sys.argv[2]}")
     elif cmd == "check":
         check(sys.argv[2].split(","))
     elif cmd == "lock":

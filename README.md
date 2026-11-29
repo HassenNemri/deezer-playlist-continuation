@@ -53,3 +53,52 @@ Placer les fichiers du challenge dans `dataset/` et remplacer `src/evaluate.py` 
 Une ligne par essai dans `experiments.csv` :
 `id,date_heure,auteur,source_ou_changement,score_valid,ndcg_valid,recall_valid,score_leaderboard,decision`.
 Une modification à la fois, toujours comparée à la meilleure version précédente.
+
+## Reproduire la soumission finale (`cycle1_ens3`, valid 0,1944)
+
+Pipeline : 6 sources de candidats → union + RRF → pool de 1000 candidats/playlist → 51 features
+→ ensemble de 3 LightGBM (moyenne de rangs) → top 50 → CSV. Sans fuite : toutes les statistiques
+viennent du train privé des playlists de validation (5 000) et d'entraînement du ranker (`rank`, 10 000).
+
+Depuis la racine du repo, avec l'environnement Python 3.12 (`pip install -r requirements.txt`) :
+
+```bash
+# 0. Données (dans dataset/)
+python download-datasets.py
+
+# 1. Prétraitement : splits sans fuite
+python -m src.make_valid            # validation : 5 000 playlists (artifacts/valid_*)
+python -m src.make_valid rank       # split d'entraînement du ranker : 10 000 playlists (artifacts/rank_*)
+
+# 2. Génération des candidats : 6 sources × 1000 (valid, test, rank), union + RRF
+python -m src.run_rrf generate
+python -m src.run_rrf pool
+
+# 3. Pool de 1000 candidats et features de base (36)
+python -m src.reranker_bis pool
+python -m src.reranker_bis tracks
+python -m src.reranker_bis features
+
+# 4. Features supplémentaires (co-occurrence par seed, titre)
+python -m src.lab split             # valid -> dev (4 001) / lock (999)
+python -m src.lab_features matrix
+for s in rank valid test; do python -m src.lab_features cooc $s; python -m src.lab_features title $s; done
+
+# 5. Entraînement (ensemble de 3 LightGBM, configuration figée) et mesure sur dev
+python -m src.lab run configs/final_ens3.json
+python -m src.lab lock              # contrôle sur lock
+
+# 6. CSV de soumission (check_submission inclus)
+python -m src.lab submit cycle1_ens3   # -> submissions/<date>_cycle1_ens3.csv
+```
+
+Durée totale : environ 2 h sur 8 cœurs / 16 Go (la génération des candidats est l'étape la plus longue).
+
+### Fichiers clés
+- `src/run_rrf.py` : génération des 6 sources, union, fusion RRF.
+- `src/reranker_bis.py` : pool, table des morceaux, features de base (familles A–D).
+- `src/lab_features.py` : features supplémentaires (co-occurrence par seed, titre, et variantes testées).
+- `src/lab.py` : banc d'expériences (dev/lock, IC95 bootstrap), entraînement, soumission.
+- `src/stage1.py`, `src/diag_cond_source.py`, `src/build_cond_union.py` : pistes testées et rejetées
+  (premier étage appris, 7ᵉ source) — voir `experiments.csv`.
+- `experiments.csv` : journal de toutes les expériences (gardées / rejetées, avec IC95).

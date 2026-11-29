@@ -40,8 +40,9 @@ from src.data_io import ReferencePlaylists, dequantize, load_inputs, parquet_par
 POOL = int(os.environ.get("RERANK_POOL", "1000"))  # taille du pool (expérience : RERANK_POOL=1500)
 TAG = os.environ.get("RERANK_TAG", "")  # expérience isolée (ex. RERANK_TAG=c7 : 7ᵉ source « cond »)
 OUT = ARTIFACTS_DIR / (("rerank_bis" if POOL == 1000 else f"rerank_bis_p{POOL}") + (f"_{TAG}" if TAG else ""))
-UNION = ARTIFACTS_DIR / ("rrf" if not TAG else f"rrf_{TAG}")
-SOURCES = ("artist", "cooc", "embeddings", "playlist_knn", "popularity", "title") + (("cond",) if TAG == "c7" else ())
+# s1 = pool choisi par un premier étage appris sur l'union à 7 sources (src/stage1.py)
+UNION = ARTIFACTS_DIR / ("rrf" if not TAG else ("rrf_c7" if TAG in ("c7", "s1") else f"rrf_{TAG}"))
+SOURCES = ("artist", "cooc", "embeddings", "playlist_knn", "popularity", "title") + (("cond",) if TAG in ("c7", "s1") else ())
 SPLITS = ("rank", "valid", "test")
 NEGATIVES = 300          # négatifs gardés par playlist pour l'entraînement (tous les positifs gardés)
 SCENARIO_CODE = {s: i for i, s in enumerate(SCENARIOS)}
