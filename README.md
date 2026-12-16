@@ -1,4 +1,4 @@
-# Data Challenge Deezer — complétion automatique de playlists
+# Data Challenge Deezer : complétion automatique de playlists
 
 Pour chacune des **7 000 playlists de test** (un titre et/ou quelques morceaux visibles), proposer
 **50 morceaux classés**. Score = moyenne harmonique de **NDCG@50** et **Recall@50**.
@@ -122,4 +122,4 @@ Pour tester une nouvelle idée : `python -m src.ranking.train check f1,f2` (cont
 
 ## Équipe
 
-hasse · Yassine Khaldoun · samyhrf-91 · Line Hasanat. Les auteurs de chaque fichier sont dans l'historique git.
+Hassen Nemri · Yassine Khaldoun · Samy Harafat · Line Hasanat. Les auteurs de chaque fichier sont dans l'historique git.
