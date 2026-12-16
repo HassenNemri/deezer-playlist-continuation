@@ -7,7 +7,7 @@ morceaux sans titre, titre + 10 premiers, titre + 25 morceaux au hasard.
 
 **Résultat final : 0,1944 en validation** (5 000 playlists), contre 0,011 pour la popularité seule.
 Sur la première version du reranker, la validation et le leaderboard concordaient à 0,001 près
-(0,1801 contre 0,179).
+(0,1801 contre 0,179). (La limite théorique est de 0,2110.)
 
 ## La pipeline en un coup d'œil
 
